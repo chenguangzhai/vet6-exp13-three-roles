@@ -66,10 +66,8 @@ void MX_TIM2_Init(void)
   {
     Error_Handler();
   }
-  /* PWM2 反相：占空比寄存器写 0 => 输出高电平(0% 亮度)，写 1000 => 0V。
-     官方实验 13 用 PWM2 + CCR=1000-亮度*10，此处保持一致。 */
-  sConfigOC.OCMode = TIM_OCMODE_PWM2;
-  sConfigOC.Pulse = 1000;
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
   sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
   sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
   if (HAL_TIM_PWM_ConfigChannel(&htim2, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)

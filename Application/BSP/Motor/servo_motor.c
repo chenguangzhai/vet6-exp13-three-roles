@@ -771,9 +771,15 @@ void ServoMotor_Task(void)
             }
             else if (ack == MOTOR_ACK_ERR_STATUS)
             {
-                /* 帧本身对了，但电机拒绝该命令：重发无意义 */
+                /* 帧对了但状态码不在 0/1/2：官方既不等应答也不校验状态码，
+                   这里按"已下发"处理，避免固件状态码口径不同导致命令被丢。 */
                 s_err_count++;
-                Motor_FailTerminal(now);
+                Motor_ApplyActive();
+                s_active_valid = false;
+                Motor_QueueDrop();
+                s_tx_state = MOTOR_ST_IDLE;
+                s_last_bus_ms = now;
+                Motor_Release();
             }
             else
             {
@@ -789,14 +795,26 @@ void ServoMotor_Task(void)
             {
                 return;                     /* 还在等，正常 */
             }
-            /* 总线层没按时超时的兜底，避免事务永久卡死 */
+            /* 超时没应答：官方从不等应答（实验 13 里 SERVO_Parse_Ack 零调用），
+               固件往往只在运动结束时才回帧。等不到不代表没执行，而重发会重复
+               触发回零/运动，所以这里按"已下发"收尾：不重发、不置 FAULT。 */
             s_err_count++;
-            Motor_ScheduleRetry(now);
+            Motor_ApplyActive();
+            s_active_valid = false;
+            Motor_QueueDrop();
+            s_tx_state = MOTOR_ST_IDLE;
+            s_last_bus_ms = now;
+            Motor_Release();
             return;
         }
-        /* RS485_RX_TIMEOUT / RS485_RX_BUSY：本次事务失败 */
+        /* RS485_RX_TIMEOUT / RS485_RX_BUSY：同上，按已下发处理 */
         s_err_count++;
-        Motor_ScheduleRetry(now);
+        Motor_ApplyActive();
+        s_active_valid = false;
+        Motor_QueueDrop();
+        s_tx_state = MOTOR_ST_IDLE;
+        s_last_bus_ms = now;
+        Motor_Release();
         break;
 
     case MOTOR_ST_RETRY_WAIT:
@@ -924,15 +942,9 @@ bool ServoMotor_HandleValue(const char *value)
 
     if (strcmp(value, "0") == 0)
     {
-        /* 两条命令需要两个空位，先判满，避免只压进去一半 */
-        if (Motor_QueueFree() < 2U)
-        {
-            return false;
-        }
-        if (!ServoMotor_SetMode(0x00U))
-        {
-            return false;
-        }
+        /* 与官方一致：只发 0x91 机械回零，不发 0x82 模式帧。
+           0x00 是脉冲开环模式，发过之后 UART 运动指令可能被固件忽略，
+           实机表现为"点过一次回零后电机再也不动"。 */
         return ServoMotor_Home();
     }
     if (strcmp(value, "-1") == 0)

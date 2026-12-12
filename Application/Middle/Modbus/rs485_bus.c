@@ -39,6 +39,7 @@ static uint16_t s_echo_pos;
 
 static uint32_t s_drop_echo;
 static uint32_t s_overflow;
+static uint32_t s_stray;           /* 空闲期丢弃的残留野帧个数 */
 
 void Rs485Bus_Init(void)
 {
@@ -97,6 +98,18 @@ void Rs485Bus_Poll(void)
             s_overflow++;
         }
         s_last_rx_ms = now;
+    }
+
+    /* 空闲期残留帧必须排空：电机固件在运动结束时会补发 0x01/0x02 状态帧，
+       落在没人取应答的空闲窗口里就会永久占着缓冲，让 Acquire() 之后再无成功
+       （表现为按键/云端/CLI 的电机命令全部静默失效，直到重启）。 */
+    if ((s_owner == RS485_OWNER_NONE) && (s_rx_len > 0U) &&
+        ((uint32_t)(now - s_last_rx_ms) >= RS485_T35_MS))
+    {
+        s_rx_len = 0U;
+        s_echo_len = 0U;
+        s_echo_pos = 0U;
+        s_stray++;
     }
 }
 

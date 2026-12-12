@@ -37,20 +37,27 @@
 /* USART3(PD8/PD9) 115200，经 SGM3157 与 WiFi/BLE 共用一路，板上选通 */
 #define LORA_UART_CH        UART_LORA
 
-/* 统一网络 ID：官方节点版 000000、网关版 000001，同一网络里必须一致。
-   这里按角色自动选：节点（NODE1/NODE2）= 0x000000，网关 = 0x000001。
-   烧录后仍建议用 CLI `lora info`（ATCI）读回确认，别只信写成功。 */
-#if APP_ROLE_GATEWAY
-#define LORA_NETWORK_ID     0x000001UL
-#else
+/* 统一网络 ID：以官方字节为准，节点版与网关版都是 0x000000
+   （网关版源码注释写 "000001"，但字节 05 12 00 00 00 与节点版完全相同，
+     注释与实现不一致，取能对上字节的那个）。烧录后用 CLI `lora info` 读回确认。 */
 #define LORA_NETWORK_ID     0x000000UL
+
+/* 功率/功能状态帧第 7 字节：官方节点版 = 0x18，网关版 = 0x1B。
+   该字节 = 功率(b5) + 中继(b4) + 串口(b3) + 休眠(b2) + bit1 + Mesh 角色(b0)，
+   b0=1 表示 Mesh_Gateway —— 采集节点必须用 0x18，否则会被配成网关模式。 */
+#if APP_ROLE_GATEWAY
+#define LORA_PWR_BYTE       0x1B
+#else
+#define LORA_PWR_BYTE       0x18
 #endif
 
 /* 业务 JSON 最大长度（{"Temp":"-12.3","Hum":"100.0","ILL":"200000","SMOKE":"10000"} ≈ 60B） */
 #define LORA_JSON_MAX       160U
 
-/* 判一帧 JSON 结束：最后字节后再静默这么久（115200 下一包 JSON 通常 <10ms） */
-#define LORA_RX_GAP_MS      30U
+/* 判一帧 JSON 结束：最后字节后再静默这么久。
+   官方是 200ms 静默（usart.c 的 Count_Timer3），这里对齐；30ms 时两个节点
+   5s 同拍容易把两帧粘成 {...}{...}，虽然首尾判定仍能过，但边界帧会丢。 */
+#define LORA_RX_GAP_MS      200U
 
 /* 两条发送之间的最小间隔 */
 #define LORA_TX_GAP_MS      100U

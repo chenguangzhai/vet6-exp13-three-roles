@@ -78,6 +78,16 @@ bool Json_ParseMotorCmd(const char *json, char *value, uint16_t cap);
 uint16_t Json_BuildArray(const char *const *items, uint8_t n, char *buf, uint16_t cap);
 
 /**
+  * 函    数：把若干"节点 JSON 原文"展开成官方 MQTT 属性数组
+  * 参    数：items 节点 JSON 数组（如 {"Temp":"25.2",...,"SMOKE":"678"}）；n 个数
+  * 返 回 值：形如 [{"id":"Temp","value":"25.2"},...]；含 "cmd" 的帧会被丢弃
+  * 说    明：官方网关 gw/lora.c 就是按 id/value 对象数组上报的，平台按 id 解析；
+  *           把节点原文当字符串塞数组（Json_BuildArray）平台端收不到属性。
+  */
+uint16_t Json_BuildProperty(const char *const *items, uint8_t n, char *buf,
+                            uint16_t cap);
+
+/**
   * 函    数：解析网关下行（led/com0/motor 任选其一或多个）
   * 参    数：led/com0 可为 NULL；motor 输出命令字符串
   * 返 回 值：true = 至少识别出一个字段

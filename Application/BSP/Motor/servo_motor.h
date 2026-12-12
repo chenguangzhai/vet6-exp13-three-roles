@@ -42,11 +42,11 @@
 #define MOTOR_ACK_TIMEOUT_MS    200U
 
 /* 两条命令之间的最小间隔，防止电机模块缓冲堆积 */
-#define MOTOR_CMD_GAP_MS        50U
+#define MOTOR_CMD_GAP_MS        100U
 
 /* 默认速度/加速度/回零参数（官方样例值，实机可再调） */
-#define MOTOR_SPEED_DEFAULT     500U
-#define MOTOR_ACC_DEFAULT       10U
+#define MOTOR_SPEED_DEFAULT     600U
+#define MOTOR_ACC_DEFAULT       2U
 #define MOTOR_HOME_DIR_DEFAULT  0x00U
 #define MOTOR_HOME_SPEED        0x64U
 

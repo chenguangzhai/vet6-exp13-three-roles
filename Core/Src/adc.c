@@ -45,7 +45,6 @@ void MX_ADC1_Init(void)
   /* USER CODE END ADC1_Init 1 */
 
   /** Common config
-  * 连续转换 + 扫描 + DMA 循环：缓冲始终是最新值，业务层按自己的周期取用。
   */
   hadc1.Instance = ADC1;
   hadc1.Init.ScanConvMode = ADC_SCAN_ENABLE;
@@ -60,8 +59,6 @@ void MX_ADC1_Init(void)
   }
 
   /** Configure Regular Channel
-  * 239.5 周期：模拟传感器输出阻抗较高（20k/10k 分压、160Ω 采样电阻），
-  * 官方实验 13 也用 239.5，短采样会读偏低。
   */
   sConfig.Channel = ADC_CHANNEL_10;
   sConfig.Rank = ADC_REGULAR_RANK_1;

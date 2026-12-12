@@ -36,6 +36,7 @@
   *   一条 AT 指令（≤60B）仍是整条发，约 5ms，属「极少数」开销。
   */
 #include "ec600m.h"
+#include "board_module.h"   /* Board_ModuleReset：PE11 硬复位 4G 模组 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,7 +51,7 @@
 #define EC600M_PUB_END            0x1AU /* MQTT 发布结束符 Ctrl-Z */
 
 /* 各步超时 / 轮询间隔（毫秒） */
-#define EC600M_BOOT_MS            500U
+#define EC600M_BOOT_MS            5000U  /* 官方 PE11 复位后等 5s 冷启动（不是 500ms） */
 #define EC600M_AT_RETRY_MS        500U
 #define EC600M_AT_TIMEOUT_MS      12000U
 #define EC600M_NET_POLL_MS        1000U
@@ -368,8 +369,9 @@ static uint16_t ec600m_build_sub(char *out, uint16_t cap)
     {
         return 0U;
     }
-    /* 官方最后一位是 0（QoS0）；这里按契约用 1（QoS1），能拿到 PUBACK */
-    n = snprintf(out, (size_t)cap, "AT+QMTSUB=0,1,\"%s\",1\r\n", CELL_MQTT_SUB_TOPIC);
+    /* 与官方逐字一致：QoS = 0（最后一位）。用 QoS1 会让部分平台的
+       +QMTSUB 回执与下行投递行为不同，官方例程的取值才是能互通的那个。 */
+    n = snprintf(out, (size_t)cap, "AT+QMTSUB=0,1,\"%s\",0\r\n", CELL_MQTT_SUB_TOPIC);
     if ((n <= 0) || ((uint16_t)n >= cap))
     {
         return 0U;
@@ -1163,6 +1165,10 @@ void Ec600m_Init(void)
     s_ec.t_qninfo = now;
     s_ec.t_pub = now;
     s_ec.pub = EC600M_PUB_IDLE;
+
+    /* 先硬复位模组：官方 Init_4G() 是 PE11 高 50ms→低 50ms 再等 5s 冷启动。
+       没有这一步时，模组死机/上电乱码后只能靠整板断电恢复。 */
+    Board_ModuleReset(BOARD_MODULE_4G);
 
     /* 上电前留在缓冲里的旧字节（模块上电乱码 / 上一次调试残留）全丢掉 */
     Uart_FlushRx(CELL_UART_CH);

@@ -90,6 +90,9 @@ void Adc_Knob_Init(void)
     s_key_cand = 0U;
     s_key_t    = Board_Millis();
 
+#if 0   /* 2026-12-12 关掉：adc.c 已改成「3 通道扫描 + 循环 DMA」供 Adc_Sensor 使用，
+           这里再改 hadc1 的 ScanConvMode/NbrOfConversion 会让 DMA 按 1 通道搬运
+           3 元素缓冲（错位/冻结）。本模块 EN_KEY_ADC 默认 0，保留代码仅作参考。 */
     /* 运行时关掉扫描模式：CubeMX 生成的 adc.c 开了 SCAN + 3 通道，
        但 F1 的 EOC 在扫描模式下只在整序列结束时置一次（见 stm32f1xx_hal_adc.c:1227），
        PollForConversion 逐个等会失效，导致两路都读到 Rank1(PA0) 的值。
@@ -104,6 +107,7 @@ void Adc_Knob_Init(void)
 
     /* F1 必须在启动转换前校准一次 */
     (void)HAL_ADCEx_Calibration_Start(&hadc1);
+#endif  /* 0 */
 }
 
 /**

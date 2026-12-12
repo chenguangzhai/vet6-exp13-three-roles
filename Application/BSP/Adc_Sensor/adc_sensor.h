@@ -45,6 +45,15 @@
   *           （官方传感器读取一律走 .ioc 配置，模块内改外设配置会与
   *            CubeMX 生成结果打架）。必须在 MX_ADC1_Init() 之后调用。
   */
+/**
+  * 函    数：ADC 硬件启动（校准 + 循环 DMA），与角色无关，重复调用为空操作
+  * 说    明：main.c 在 MX_ADC1_Init() 之后无条件调用一次（NODE2 按键也依赖它）
+  */
+void Adc_HwInit(void);
+
+/**
+  * 函    数：初始化采集模块（复位滤波/换算状态并确保硬件已启动）
+  */
 void Adc_Sensor_Init(void);
 
 /**

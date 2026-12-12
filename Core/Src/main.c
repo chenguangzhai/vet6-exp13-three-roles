@@ -197,6 +197,10 @@ int main(void)
   MX_UART5_Init();
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
+  /* ADC1 三通道「连续扫描 + 循环 DMA」：三角色共用。
+     NODE1 取 PC0/PC1 光照/烟雾，NODE2 取 PC2 按键，都要先校准 + 启动 DMA，
+     否则 g_adc_dma_buf 恒 0（电机节点按键会全部失效）。Adc_HwInit() 幂等。 */
+  Adc_HwInit();
   Uart_Init();
   printf("Hello, VET6!\r\n");
 

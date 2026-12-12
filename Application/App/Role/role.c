@@ -35,6 +35,8 @@
 #include "lora.h"
 #include "cell.h"
 #include "json_util.h"
+#include "pwm_light.h"              /* 网关 led 控制的是 PA0 可调灯（TIM2_CH1） */
+#include <stdlib.h>                 /* strtol：下行亮度百分比 */
 
 /* ==================== 角色名 ==================== */
 
@@ -214,7 +216,9 @@ int Role_SelfTest(void)
 #elif APP_ROLE_NODE2
 
 static uint32_t s_node2_report_ms;
-static motor_stat_t s_node2_last_stat = MOTOR_STAT_FAULT;
+/* 上电状态与官方一致是 HOME（node/main.c:80）；若初值给 FAULT，
+   第一圈主循环就会先往平台报一次"2 急停"。 */
+static motor_stat_t s_node2_last_stat = MOTOR_STAT_HOME;
 static char s_node2_json[LORA_JSON_MAX];
 
 static void node2_report(motor_stat_t stat)
@@ -450,7 +454,9 @@ static void gw_publish(void)
         return;                         /* 还没有节点数据，不上报空数组 */
     }
 
-    if (Json_BuildArray(items, n, arr, sizeof(arr)) == 0U)
+    /* 官方 gw/lora.c 上报的是 [{"id":"Temp","value":"25.2"},...] 对象数组，
+       平台按 id 取属性；早期用字符串数组，平台端解析不到任何属性。 */
+    if (Json_BuildProperty(items, n, arr, sizeof(arr)) == 0U)
     {
         printf("[ROLE] GATEWAY build array fail\r\n");
         return;
@@ -475,6 +481,24 @@ static void gw_publish(void)
     }
 }
 
+/* 下行执行后把状态回传平台：官方 EC600M.c 在 led/com0 执行后回传
+   [{"id":"led","value":"50"}] 这样的数组，平台控件状态才会跟着变。 */
+static void gw_report_state(const char *id, unsigned value)
+{
+    char buf[JSON_BUF_SMALL];
+
+    if (!Cell_Ready())
+    {
+        return;
+    }
+    (void)snprintf(buf, sizeof(buf), "[{\"id\":\"%s\",\"value\":\"%u\"}]",
+                   id, value);
+    if (Cell_Publish(buf))
+    {
+        printf("[ROLE] GATEWAY state %s\r\n", buf);
+    }
+}
+
 void Role_OnLoRaRx(const char *json, uint16_t len)
 {
     if ((json == NULL) || (len == 0U))
@@ -483,6 +507,13 @@ void Role_OnLoRaRx(const char *json, uint16_t len)
     }
     printf("[ROLE] GATEWAY rx %.*s\r\n", (int)len, json);
     gw_store(json);
+
+    /* 官方是"收到一帧就发一帧"，不是攒 5s 批量：平台侧节点数据刷新才跟得上。
+       5s 定时器保留作兜底（4G 未就绪时先缓存，连上后补发）。 */
+    if (Cell_Ready())
+    {
+        gw_publish();
+    }
 }
 
 void Role_OnMqttDownlink(const char *json)
@@ -510,18 +541,35 @@ void Role_OnMqttDownlink(const char *json)
 
     if (led[0] != '\0')
     {
-        /* 官方约定：led "0" = 打开（板载 LED 低电平亮），"1" = 关闭 */
-        bool on = (led[0] == '0');
-        Board_GPIO_WritePin(LED1, on);
-        printf("[ROLE] GATEWAY downlink led=%s\r\n", led);
+        /* 官方语义：led 是"可调灯亮度"0~100（EC600M.c 里 TIM_SetCompare1(TIM2, 100-b)*10），
+           不是开关量，也不是板载 LED。本工程的可调灯就是 PA0/TIM2_CH1。 */
+        long br = strtol(led, NULL, 10);
+        uint8_t pct;
+
+        if (br < 0L)
+        {
+            br = 0L;
+        }
+        if (br > 100L)
+        {
+            br = 100L;
+        }
+        pct = (uint8_t)br;
+        PwmLight_Set(pct);
+        printf("[ROLE] GATEWAY downlink led=%u%%\r\n", (unsigned)pct);
+
+        /* 官方回传执行结果，平台开关状态才闭环 */
+        gw_report_state("led", pct);
     }
 
     if (com0[0] != '\0')
     {
-        /* 继电器 COM0：官方 {"com0":"0"} = 吸合 */
-        bool on = (com0[0] == '0');
+        /* 官方语义：com0 "1" = 吸合（ON），"0" = 断开 */
+        bool on = (com0[0] == '1');
         (void)Sensor_RelayWrite(0U, on);
-        printf("[ROLE] GATEWAY downlink com0=%s\r\n", com0);
+        printf("[ROLE] GATEWAY downlink com0=%s (relay %s)\r\n",
+               com0, on ? "ON" : "OFF");
+        gw_report_state("com0", on ? 1U : 0U);
     }
 
     if (motor[0] != '\0')
@@ -550,6 +598,13 @@ void Role_Init(void)
     LoRa_Init();                    /* 收节点数据 */
     LoRa_SetRxHandler(Role_OnLoRaRx);
 
+    /* 网关也要跑本地 RS485：平台下发的 com0 要真正写继电器（官方 gw 主循环
+       里 DI_DO/继电器是与 4G 并行轮询的，之前只在 EN_4G_LORA_485 分支里初始化，
+       那条分支默认关，导致 0x10 帧永远发不出去）。 */
+    Rs485Bus_Init();
+    Modbus_Init();
+    Sensor_Init();
+
     Cell_Init();                    /* 4G/MQTT（EC600M 或 ML307C） */
     Cell_SetDownlink(Role_OnMqttDownlink);
 
@@ -558,6 +613,9 @@ void Role_Init(void)
 
 void Role_Task(void)
 {
+    Rs485Bus_Poll();                /* 逐字节搬 UART5 → 判帧 */
+    Modbus_Poll();                  /* 继电器 DI/DO 轮询 + 平台写命令 */
+    Sensor_Task();                  /* 解析继电器状态、写队列推进 */
     LoRa_Task();
     Cell_Task();
 

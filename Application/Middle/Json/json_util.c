@@ -486,19 +486,47 @@ static bool json_in_range(double v, double lo, double hi)
     return (v >= lo) && (v <= hi);
 }
 
+/* 下行控制键的取值白名单，按官方 EC600M.c 的语义分三类 */
+#define JSON_DL_LED       0     /* 可调灯亮度 0~100（0 熄灭、100 最亮） */
+#define JSON_DL_COM0      1     /* 继电器 "0"/"1"，官方 1 = 吸合 */
+#define JSON_DL_MOTOR     2     /* 电机 "0"/"-1"/"1"/"2" */
+
 /**
-  * @brief  取网关下行的一个控制键并校验取值
-  * @param  allow_motor true = motor 键（允许 -1/2），false = led/com0（只允许 0/1）
+  * @brief  按下行键类型校验取值字符串
+  */
+static bool json_dl_legal(const char *v, int kind)
+{
+    if (v == NULL || v[0] == '\0')
+    {
+        return false;
+    }
+    if (kind == JSON_DL_LED)
+    {
+        char *end = NULL;
+        long br = strtol(v, &end, 10);
+
+        /* 官方平台发的是亮度百分比，不是开关量；这里允许 0~100 */
+        return (end != NULL) && (*end == '\0') && (br >= 0L) && (br <= 100L);
+    }
+    if (kind == JSON_DL_COM0)
+    {
+        return (strcmp(v, "0") == 0) || (strcmp(v, "1") == 0);
+    }
+    return (strcmp(v, "0") == 0) || (strcmp(v, "1") == 0) ||
+           (strcmp(v, "-1") == 0) || (strcmp(v, "2") == 0);
+}
+
+/**
+  * @brief  从"扁平对象"里取一个控制键并校验取值
   * @param  out NULL 表示调用方不关心内容，只做识别
-  * @return true = 键存在且取值在白名单内（判定为"识别出一个字段"）
+  * @return true = 键存在且取值合法
   * @note   cap 放不下时算失败：半截值比没有值更危险。
   */
-static bool json_downlink_key(cJSON *root, const char *key, bool allow_motor,
+static bool json_downlink_key(cJSON *root, const char *key, int kind,
                               char *out, uint16_t cap)
 {
     char tmp[JSON_VAL_MAX] = { 0 };
     cJSON *item;
-    bool legal;
 
     item = cJSON_GetObjectItemCaseSensitive(root, key);
     if (item == NULL)
@@ -509,17 +537,7 @@ static bool json_downlink_key(cJSON *root, const char *key, bool allow_motor,
     {
         return false;
     }
-
-    if (allow_motor)
-    {
-        legal = (strcmp(tmp, "0") == 0) || (strcmp(tmp, "1") == 0) ||
-                (strcmp(tmp, "-1") == 0) || (strcmp(tmp, "2") == 0);
-    }
-    else
-    {
-        legal = (strcmp(tmp, "0") == 0) || (strcmp(tmp, "1") == 0);
-    }
-    if (!legal)
+    if (!json_dl_legal(tmp, kind))
     {
         return false;
     }
@@ -827,6 +845,108 @@ uint16_t Json_BuildArray(const char *const *items, uint8_t n, char *buf, uint16_
     return json_serialize(arr, buf, cap);   /* n = 0 时就是 "[]" */
 }
 
+uint16_t Json_BuildProperty(const char *const *items, uint8_t n, char *buf,
+                            uint16_t cap)
+{
+    cJSON *arr;
+    uint8_t i;
+
+    if ((buf == NULL) || (cap == 0U))
+    {
+        return 0;
+    }
+    buf[0] = '\0';
+    if ((items == NULL) && (n != 0U))
+    {
+        return 0;
+    }
+
+    arr = cJSON_CreateArray();
+    if (arr == NULL)
+    {
+        return 0;
+    }
+
+    for (i = 0U; i < n; i++)
+    {
+        cJSON *src;
+        cJSON *child;
+
+        if (items[i] == NULL)
+        {
+            continue;
+        }
+        /* "cmd" 帧是网关发给节点的控制命令，官方网关收到后丢弃、不上报 */
+        if (strstr(items[i], "\"cmd\"") != NULL)
+        {
+            continue;
+        }
+
+        src = cJSON_ParseWithOpts(items[i], NULL, 1);
+        if (src == NULL)
+        {
+            continue;                   /* 坏帧跳过，不拖垮整包 */
+        }
+        if (!cJSON_IsObject(src))
+        {
+            cJSON_Delete(src);
+            continue;
+        }
+
+        /* 逐字段展开成官方格式：{"id":"Temp","value":"25.2"} */
+        for (child = src->child; child != NULL; child = child->next)
+        {
+            cJSON *elem;
+            char *num_text = NULL;
+            const char *val_text;
+
+            if (child->string == NULL)
+            {
+                continue;
+            }
+            if (child->valuestring != NULL)
+            {
+                val_text = child->valuestring;
+            }
+            else
+            {
+                num_text = cJSON_PrintUnformatted(child);
+                if (num_text == NULL)
+                {
+                    continue;
+                }
+                val_text = num_text;
+            }
+
+            elem = cJSON_CreateObject();
+            if ((elem == NULL) ||
+                (!json_add_string(elem, "id", child->string)) ||
+                (!json_add_string(elem, "value", val_text)) ||
+                (!cJSON_AddItemToArray(arr, elem)))
+            {
+                if (elem != NULL)
+                {
+                    cJSON_Delete(elem);
+                }
+                if (num_text != NULL)
+                {
+                    cJSON_free(num_text);
+                }
+                cJSON_Delete(src);
+                cJSON_Delete(arr);
+                return 0;
+            }
+            if (num_text != NULL)
+            {
+                cJSON_free(num_text);
+            }
+        }
+        cJSON_Delete(src);
+    }
+
+    return json_serialize(arr, buf, cap);
+}
+
 bool Json_ParseDownlink(const char *json, char *led, char *com0, char *motor,
                         uint16_t cap)
 {
@@ -838,26 +958,97 @@ bool Json_ParseDownlink(const char *json, char *led, char *com0, char *motor,
     {
         return false;
     }
+    if (json == NULL)
+    {
+        return false;
+    }
 
-    root = json_object_root(json);
+    /* 下行的两种合法形状都要认：
+       1) 官方平台：[{"id":"led","value":"50"},{"id":"com0","value":"1"}]
+       2) 本工程早期约定/手工调试：{"led":"1","com0":"0","motor":"-1"} */
+    root = cJSON_ParseWithOpts(json, NULL, 1);
     if (root == NULL)
     {
         return false;
     }
 
-    /* 任一键解析成功即算"识别出一个字段"；值越界的键不算识别，
-       例如 {"led":"9"} 必须返回 false，不能把 9 当合法开关量 */
-    if (json_downlink_key(root, "led", false, led, cap))
+    if (cJSON_IsArray(root))
     {
-        got = true;
+        const cJSON *item;
+
+        cJSON_ArrayForEach(item, root)
+        {
+            const cJSON *id;
+            cJSON *val;
+            char tmp[JSON_VAL_MAX] = { 0 };
+            char *out;
+            int kind;
+
+            id = cJSON_GetObjectItemCaseSensitive(item, "id");
+            val = cJSON_GetObjectItemCaseSensitive(item, "value");
+            if (!cJSON_IsString(id) || (id->valuestring == NULL) || (val == NULL))
+            {
+                continue;
+            }
+
+            out = NULL;
+            if (strcmp(id->valuestring, "led") == 0)
+            {
+                kind = JSON_DL_LED;
+                out = led;
+            }
+            else if (strcmp(id->valuestring, "com0") == 0)
+            {
+                kind = JSON_DL_COM0;
+                out = com0;
+            }
+            else if (strcmp(id->valuestring, "motor") == 0)
+            {
+                kind = JSON_DL_MOTOR;
+                out = motor;
+            }
+            else
+            {
+                continue;               /* com1~com3 等官方网关也不处理 */
+            }
+
+            if (!json_item_text(val, tmp, (uint16_t)sizeof(tmp), false))
+            {
+                continue;
+            }
+            if (!json_dl_legal(tmp, kind))
+            {
+                continue;
+            }
+            if (out != NULL)
+            {
+                if ((size_t)cap <= strlen(tmp))
+                {
+                    continue;
+                }
+                memcpy(out, tmp, strlen(tmp) + 1U);
+            }
+            got = true;
+        }
     }
-    if (json_downlink_key(root, "com0", false, com0, cap))
+    else if (cJSON_IsObject(root))
     {
-        got = true;
+        if (json_downlink_key(root, "led", JSON_DL_LED, led, cap))
+        {
+            got = true;
+        }
+        if (json_downlink_key(root, "com0", JSON_DL_COM0, com0, cap))
+        {
+            got = true;
+        }
+        if (json_downlink_key(root, "motor", JSON_DL_MOTOR, motor, cap))
+        {
+            got = true;
+        }
     }
-    if (json_downlink_key(root, "motor", true, motor, cap))
+    else
     {
-        got = true;
+        /* 既不是对象也不是数组：当作未知报文 */
     }
 
     cJSON_Delete(root);

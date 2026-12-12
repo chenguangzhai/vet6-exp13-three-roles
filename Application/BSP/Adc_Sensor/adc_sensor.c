@@ -101,7 +101,26 @@ void Adc_Sensor_Init(void)
     s_lux = 0;
     s_smoke = 0;
     s_last_ms = Board_Millis();
-    s_started = 0;
+    /* 注意：这里不清 s_started —— main.c 已先调过 Adc_HwInit()，清掉会停掉任务 */
+
+    Adc_HwInit();
+}
+
+/**
+  * 函    数：ADC 硬件启动（自校准 + 循环 DMA），与角色无关
+  * 说    明：main.c 在 MX_ADC1_Init() 之后无条件调用一次。
+  *           电机节点（NODE2）不开采集任务，但 ADC 按键要用到同一份 DMA 缓冲，
+  *           所以这一步不能只放在 NODE1 的 Role_Init 里。
+  *           static 防重入：二次校准会停掉 ADC，让 DMA 停在半路。
+  */
+void Adc_HwInit(void)
+{
+    static uint8_t s_hw_ok;
+
+    if (s_hw_ok != 0U)
+    {
+        return;
+    }
 
     /* 自校准必须在 ADC 停止时做；之后启动 DMA 连续扫描，缓冲自动刷新。 */
     if (HAL_ADCEx_Calibration_Start(&hadc1) != HAL_OK)
@@ -115,6 +134,7 @@ void Adc_Sensor_Init(void)
         return;
     }
     s_started = 1;
+    s_hw_ok = 1;
 }
 
 void Adc_Sensor_Task(void)

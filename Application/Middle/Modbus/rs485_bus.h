@@ -37,7 +37,7 @@
 #define RS485_TIMEOUT_MS        300U
 
 /* 1 = 发完清一次接收缓冲，丢弃半双工回声（默认）。TTL 直连时可改 0。 */
-#define RS485_DISCARD_ECHO      1
+#define RS485_DISCARD_ECHO      0
 
 /* 应答最大长度：Modbus 0x03 读 32 个寄存器也不过 69 字节；电机应答很短 */
 #define RS485_RX_MAX            80U

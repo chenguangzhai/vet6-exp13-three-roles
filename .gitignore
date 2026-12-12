@@ -13,3 +13,8 @@
 # eide template
 *.ept
 *.eide-template
+
+# build byproducts in repo root
+/*.o
+/*.hex
+/*.elf

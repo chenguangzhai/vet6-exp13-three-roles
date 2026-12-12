@@ -34,8 +34,6 @@ extern "C" {
 
 extern ADC_HandleTypeDef hadc1;
 
-extern DMA_HandleTypeDef hdma_adc1;
-
 /* USER CODE BEGIN Private defines */
 
 /* USER CODE END Private defines */
@@ -62,3 +60,4 @@ extern volatile uint16_t g_adc_dma_buf[ADC_DMA_CH_NUM];
 #endif
 
 #endif /* __ADC_H__ */
+
