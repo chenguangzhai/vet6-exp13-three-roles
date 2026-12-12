@@ -1,0 +1,22 @@
+#ifndef __KEY_H
+#define __KEY_H
+
+/* VET6 只有两个独立按键：KEY1=PC3、KEY2=PC13。
+   ADC 按键在 PC2，走 Adc_Knob 通道 2，不在这里当数字键。 */
+#define KEY_COUNT				2
+
+#define KEY_1					0
+#define KEY_2					1
+
+#define KEY_HOLD				0x01
+#define KEY_DOWN				0x02
+#define KEY_UP					0x04
+#define KEY_SINGLE				0x08
+#define KEY_DOUBLE				0x10
+#define KEY_LONG				0x20
+#define KEY_REPEAT				0x40
+
+uint8_t Key_Check(uint8_t n, uint8_t Flag);
+void Key_Tick(void);
+
+#endif
