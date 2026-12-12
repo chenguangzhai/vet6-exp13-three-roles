@@ -29,10 +29,11 @@ OBJCOPY = os.path.join(GCC_BIN, "arm-none-eabi-objcopy.exe")
 SIZE = os.path.join(GCC_BIN, "arm-none-eabi-size.exe")
 
 # 与 .eide/eide.yml 的 srcDirs 保持一致
-SRC_DIRS = ["Drivers", "Core", "Application"]
+SRC_DIRS = ["Drivers", "Core", "Application", "ThirdParty"]
 EXTRA_SRC = ["startup_stm32f103xe.s"]
 
-DEFS = ["-DSTM32F103xE", "-DUSE_HAL_DRIVER"]
+extra_defs = []          # --define 收集到的额外宏（模块级，DEFS 要用）
+DEFS = ["-DSTM32F103xE", "-DUSE_HAL_DRIVER"] + extra_defs   # extra_defs 来自 --define
 CFLAGS = ["-c", "-xc", "-std=c11", "-mcpu=cortex-m3", "-mthumb", "-Og", "-Wall",
           "-g", "-ffunction-sections", "-fdata-sections", "-funsigned-char",
           "--specs=nano.specs", "--specs=nosys.specs"]
@@ -69,6 +70,15 @@ def run(cmd):
 
 
 def main():
+    syntax_only = "--syntax-only" in sys.argv
+    # --define NAME[=VAL]：追加宏，用来切角色 / 切后端，不必改头文件
+    global extra_defs
+    extra_defs = []
+    for i, a in enumerate(sys.argv):
+        if (a == "--define") and ((i + 1) < len(sys.argv)):
+            extra_defs.append("-D" + sys.argv[i + 1])
+        elif a.startswith("--define="):
+            extra_defs.append("-D" + a.split("=", 1)[1])
     if "--clean" in sys.argv and os.path.isdir(OBJ):
         shutil.rmtree(OBJ)
     if not os.path.isfile(GCC):
@@ -81,20 +91,27 @@ def main():
     t0 = time.time()
     objs, errors = [], []
     for s in srcs:
-        obj = os.path.join(OBJ, rel(s) + ".o")
-        os.makedirs(os.path.dirname(obj), exist_ok=True)
         flags = ASFLAGS if s.endswith((".s", ".S")) else CFLAGS
-        rc, out = run([GCC] + flags + incflags + DEFS + ["-o", obj, rel(s)])
+        if syntax_only:
+            rc, out = run([GCC] + flags + incflags + DEFS + extra_defs + ["-fsyntax-only", rel(s)])
+        else:
+            obj = os.path.join(OBJ, rel(s) + ".o")
+            os.makedirs(os.path.dirname(obj), exist_ok=True)
+            rc, out = run([GCC] + flags + incflags + DEFS + extra_defs + ["-o", obj, rel(s)])
         if rc != 0:
             errors.append((rel(s), out))
             print("FAIL  " + rel(s))
-        objs.append(obj)
+        if not syntax_only:
+            objs.append(obj)
     print("compiled %d/%d sources in %.1fs" % (len(srcs) - len(errors), len(srcs), time.time() - t0))
     for s, out in errors:
         print("\n===== %s =====\n%s" % (s, out))
     if errors:
         print("\nBUILD FAILED: %d source file(s) with errors" % len(errors))
         return 1
+    if syntax_only:
+        print("SYNTAX OK")
+        return 0
 
     rc, out = run([GCC] + LDFLAGS + ["-o", OUT_ELF] + objs)
     print("link rc=%d" % rc)

@@ -1,163 +1,170 @@
 /**
-  * Modbus RTU 主站：读温湿度（可选光照）变送器
+  * Modbus RTU 主站：单总线、多从站、0x03 读 / 0x10 写
   *
-  * 帧格式（2024 六届任务书第 9 页「硬件注意事项(1)」）：
-  *   问 [addr][0x03][reg_h][reg_l][num_h][num_l][crc_l][crc_h]
-  *   答 [addr][0x03][bytes][data...][crc_l][crc_h]
-  *   CRC16：多项式 0xA001，初值 0xFFFF，低字节先发
+  * 与旧版的区别（2026-12-12 按官方实验 13 改造）：
+  *   旧版固定一个从站 0x01、只读 0x0000，轮询写在状态机里；
+  *   新版改成「设备表 + 统一轮询」：温湿度、光照、CO2、O2、气压、PM、继电器
+  *   DI/DO 各占一个表项，每个表项有自己的地址/寄存器/数量/周期/解析回调。
   *
-  * 全程非阻塞：Modbus_Poll() 每轮主循环调一次，发完请求立刻返回；
-  * 应答按 T3.5 静默时间判帧边界，不依赖串口 IDLE 事件。
+  * 帧格式（与官方 sensor.c / 任务书一致）：
+  *   读 0x03：问 [addr][03][regH][regL][numH][numL][crcL][crcH]
+  *            答 [addr][03][byteN][data…][crcL][crcH]
+  *   写 0x10：问 [addr][10][regH][regL][numH][numL][byteN=2n][data…][crc]
+  *            答 [addr][10][regH][regL][numH][numL][crcL][crcH]   （固定 8 字节）
+  *   CRC16：多项式 0xA001（右移写法），初值 0xFFFF，低字节先发。
   *
-  * ================== 本工程（ZET6）的接线 ==================
-  *   UART4 (PC10=TX / PC11=RX) ← 9600 8N1 → TTL 转 485 模块 → A/B → 传感器
-  *   USART2 (PA2/PA3) 115200 是日志口，printf 都从这里出；
-  *   USART1 (PA9/PA10) 9600 是 LoRa（E22）口，两路互不干扰。
+  * 非阻塞：
+  *   Modbus_Poll() 每轮主循环调一次。任一时刻只有一个事务在飞，
+  *   事务之间的调度按设备表顺序 + 各自 period_ms；0x10 写请求插队优先。
   *
-  *   ⚠ 波特率必须在 CubeMX 里改（ZET6_Project.ioc 的 UART4.BaudRate=9600），
-  *     手改 usart.c 的生成区会被下次 Generate Code 冲掉。
-  *     上电日志里会打 [UART] modbus(UART4)=9600，用来一眼确认有没有改对。
-  *
-  *   ⚠ 为什么不需要 485 方向脚（DE）：
-  *     赛板用 MAX13487（自动方向），手上的 TTL 转 485 模块也是自动收发切换，
-  *     所以本文件不做 Board_Rs485_De() 那种手动翻转。
-  *     若换了需要手动控 DE 的模块，得在发送前后各加一次 GPIO 翻转。
-  *
-  *   ⚠ 加串口通道时 s_huart[] / s_rx_en[] 必须同时补一项（在 uart_app.c）。
-  *     漏了不会报错：数组是定长的，空位补 0 → 该路 NULL → Uart_Init() 直接跳过，
-  *     编得过，但永远收不到数据。
+  * 总线归属：
+  *   UART5 由 rs485_bus.c 统一仲裁，Modbus 只是一个 owner；
+  *   电机 0xFA 协议抢到总线时 Modbus 自动让路，不会写坏对方的帧。
   */
 #ifndef __MODBUS_RTU_H
 #define __MODBUS_RTU_H
 
 #include <stdint.h>
-#include "uart_app.h"
+#include <stdbool.h>
+#include "rs485_bus.h"
 
-/* ==================== 现场配置（进场只改这一段）==================== */
+/* ==================== 现场配置 ==================== */
 
-/* 1 = 启用采集；0 = 整段编掉，不碰任何硬件 */
-#define MB_ENABLE        1
+/* 1 = 编译 Modbus 主站；0 = 整段编成空函数 */
+#define MB_ENABLE           1
 
-/* 走 uart_app.h 的哪个逻辑通道。UART_Modbus = UART4(PC10/PC11)。
-   写枚举名而不是别名：别名要额外读一遍定义才知道是哪个物理口。 */
-#define MB_UART_CH       UART_RS485
+/* 设备表容量。官方实验 13 全传感器 6 个 + 继电器 DI/DO 2 个 = 8，留余量 */
+#define MB_DEV_MAX          10U
 
-#define MB_SLAVE_ADDR    0x01U       /* 从站地址，任务书给的是 0x01 */
-#define MB_POLL_MS       500U        /* 轮询周期：温湿度、光照交替，同一路 1Hz */
+/* 应答缓冲：32 个寄存器 = 64 字节数据 + 5 字节头 = 69 */
+#define MB_RESP_MAX         80U
 
-/* 帧结束判据：收到最后一个字节后再静默这么久，就算一帧结束。
- * 按 Modbus 规范 T3.5 在 9600 下约 4ms；真 485 上 5ms 就够。
- * 这里仍取 20ms，是因为「接电脑模拟从站」那一步要过 USB-TTL / TTL 转 485 模块，
- * 而 USB 转串口的包间隔不可控、常常超过 5ms，阈值太紧会把一帧切成两半。
- * 20ms 的代价只是每轮多等十几毫秒，轮询周期本来就是 500ms，不影响吞吐。 */
-#define MB_T35_MS        20U
-#define MB_TIMEOUT_MS    300U        /* 静默超时：丢这一轮，等下一个周期 */
-
-/* 发送完要不要清一次接收缓冲（丢弃半双工回声）。
- *
- * 判据是「物理层是不是 485 半双工」，不是「DE 脚有没有用」：
- * A/B 是一对差分线，收发共用，只要接收端在发送期间没被静音，
- * 主站就会把自己的 8 字节请求听回来。不丢掉这段，解析时会把请求帧
- * 当成应答前缀，现象是每轮都 CRC/FRAME —— 看起来像干扰，其实是回声。
- *
- *   1 = 清（默认）。接 485 转 TTL 模块时开着，自动方向的模块也常有回声。
- *   0 = 不清。仅在 TTL 直连（TX/RX 两根独立线，物理上不可能回声）时才有意义。
- *
- * 时序安全：从站按规范要等 T3.5（9600 下约 4ms）才回，而 8 字节发完
- * 已经在 8.3ms 之后，这里紧接着清不会误伤应答的第一个字节。 */
-#define MB_DISCARD_ECHO  1
-
-#define MB_REG_TEMP_HUM  0x0000U     /* 2 个寄存器，各 /10 */
-#define MB_REG_LIGHT     0x0002U     /* 2 个寄存器拼 uint32，直接是 Lux */
-
-/* 从 0x0000 起的两个寄存器，哪个是温度、哪个是湿度。
- *
- * 1 = 现场这台变送器：regs[0] 是湿度，regs[1] 是温度（顺序相反）。
- * 0 = 任务书那种：regs[0] 温度、regs[1] 湿度。
- *
- * 判断依据不是查手册，是实测数字本身：
- *   屏上出现 T44.8 H27 —— 44.8℃ 在室内不可能，27%RH 又过分干燥；
- *   而 27.x℃ / 44.8%RH 是一间普通房间的正常读数。
- * 两个独立证据指向同一结论，所以默认 1。
- *
- * ⚠ 换一体式变送器（0x0000 温度 / 0x0002 光照）时改回 0。 */
-#define MB_SWAP_TH       1
-
-/* 1 = 每次采集成功都往日志口(USART2 115200) 打一行原始寄存器值。
- * 只看数字就能判断顺序、量程、标定对不对，比盯屏幕猜快得多。
- * 定版前改 0。 */
-#define MB_DEBUG_PRINT   1
-
-/* 变送器带不带光照。
- *
- * 1 = 一体式（任务书那种）：温湿度和光照每 500ms 交替读，各 1Hz。
- * 0 = 只有温湿度：只读 0x0000 那一组，不碰 0x0002。
- *
- * 为什么必须有这个开关：单体温湿度变送器没有 0x0002 寄存器，
- * 读过去要么回异常应答、要么干脆不回，于是每一半的轮次都失败：
- * 那一轮要等满 MB_TIMEOUT_MS 才进下一轮，温湿度刷新被拖慢一半，
- * err_cnt 还一直涨。现场只有温湿度时关掉它。 */
-#define MB_HAS_LIGHT     0
+/* 1 = 每帧成功后往日志口(USART1)打一行，现场排查用；定版可关 */
+#define MB_DEBUG_PRINT      0
 
 /* ==================== 返回码 ==================== */
 #define MB_OK               0
-#define MB_ERR_PARAM       (-1)      /* 参数非法 */
-#define MB_ERR_TIMEOUT     (-2)      /* 一帧都没收到，或只收到半帧 */
-#define MB_ERR_CRC         (-3)      /* CRC 错 / 地址不符 / 功能码错 / 长度不符 */
-#define MB_ERR_EXCEPTION   (-4)      /* 从站回了异常应答（0x83 + 错误码） */
+#define MB_ERR_PARAM        (-1)
+#define MB_ERR_TIMEOUT      (-2)
+#define MB_ERR_CRC          (-3)    /* CRC/地址/功能码/长度不符 */
+#define MB_ERR_EXCEPTION    (-4)    /* 从站回 0x83 + 错误码 */
+#define MB_ERR_BUSY         (-5)    /* 总线被占，稍后再试 */
 
-/* ==================== 采集结果 ==================== */
+/* ==================== 读设备表项 ==================== */
+
+/* 读成功回调：data 指向应答里的数据区（寄存器大端，len = count*2），
+   在 Modbus_Poll() 上下文里同步调用，回调里不要再发起新事务。
+   dev_idx 就是 Modbus_AddDevice 返回的索引。 */
+typedef void (*mb_read_cb_t)(uint8_t dev_idx, const uint8_t *data, uint16_t len);
+
+/* 写完成回调：ok = 从站按 0x10 正常应答 */
+typedef void (*mb_write_cb_t)(bool ok);
+
 typedef struct
 {
-    float    temp;      /* ℃，例 252 → 25.2 */
-    float    humi;      /* %RH，例 541 → 54.1 */
-    uint32_t lux;       /* Lux，例 0x0002B051 → 176209 */
-    uint32_t ok_cnt;    /* 成功帧数，现场看它有没有在涨 */
-    uint32_t err_cnt;   /* 失败帧数 */
-    int      last_err;  /* 最近一次错误码，用 Modbus_ErrStr() 转文字 */
-} mb_data_t;
+    const char  *name;       /* 日志名：air/light/co2/o2/press/pm/relay_di/relay_do */
+    uint8_t      addr;       /* 从站地址 */
+    uint8_t      func;       /* 只支持 0x03 */
+    uint16_t     reg;        /* 起始寄存器 */
+    uint16_t     count;      /* 寄存器个数 */
+    uint16_t     period_ms;  /* 轮询周期 */
+    bool         enabled;    /* 上电是否启用 */
+    mb_read_cb_t on_read;    /* 解析回调，可为 NULL（只记统计） */
+} mb_read_dev_t;
+
+/* ==================== 接口 ==================== */
 
 /**
-  * 函    数：计算 Modbus 的 CRC16 校验值
-  * 参    数：buf 数据首址；len 字节数（不含 CRC 本身）
-  * 返 回 值：16 位 CRC，发送时低字节在前
-  * 说    明：右移算法 + 反转多项式 0xA001（即 0x8005 的位反转）。
-  *           移位方向和多项式形态必须配对，混搭会得到一个都不对的校验值，
-  *           而帧结构看上去毫无问题——这是最能误导人的一类错误。
+  * 函    数：Modbus 主站初始化
+  * 返 回 值：MB_OK
+  * 说    明：在 Uart_Init() / Rs485Bus_Init() 之后调用；只清状态与设备表。
   */
-uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len);
+int Modbus_Init(void);
 
 /**
-  * 函    数：Modbus 主站轮询
-  * 参    数：无
-  * 返 回 值：无
-  * 说    明：非阻塞状态机，主循环每轮调一次，单次耗时几十微秒。
-  *           到点发请求、收字节、判静默，三件事分摊在不同轮次里做。
+  * 函    数：往设备表里加一个只读设备
+  * 参    数：dev 表项（内部按值拷贝，调用方的结构体可以放在栈上）
+  * 返 回 值：>=0 设备索引；<0 失败
+  */
+int Modbus_AddDevice(const mb_read_dev_t *dev);
+
+/**
+  * 函    数：启用/停用某设备（不删表项，只跳过轮询）
+  */
+void Modbus_SetEnabled(uint8_t dev_idx, bool en);
+
+/**
+  * 函    数：主站轮询
+  * 说    明：非阻塞。同一时刻只有一个事务；0x10 写请求优先于读轮询。
+  *           主循环每轮调用一次。
   */
 void Modbus_Poll(void);
 
 /**
-  * 函    数：取最近一次成功采集的数据
-  * 参    数：无
-  * 返 回 值：最近一次成功采集的数据；本轮失败时保留上一次的值
+  * 函    数：提交一次 0x10 写单个/多个寄存器
+  * 参    数：addr 从站；reg 起始寄存器；vals/count 写入值（大端发送）
+  *           cb 完成回调（可为 NULL）
+  * 返 回 值：true = 已入队；false = 队列满或参数非法
+  * 说    明：不阻塞。继电器 COM0~COM3 开关就走这里。
   */
-const mb_data_t *Modbus_Data(void);
+bool Modbus_WriteRegs(uint8_t addr, uint16_t reg, const uint16_t *vals,
+                      uint16_t count, mb_write_cb_t cb);
 
 /**
-  * 函    数：用任务书四条帧做上电自检
-  * 参    数：无
-  * 返 回 值：0 = 全过；非 0 = 第几项失败，对照表见 modbus_rtu.c
-  * 说    明：用任务书四条已知帧逐字节比对，全程不碰串口，上电就能跑。
-  *           通过即说明组帧、CRC、解包、换算四段都对，收不到数据就只剩
-  *           接线或从站配置问题，排查范围直接砍一半。
+  * 函    数：总线/事务是否忙（CLI 里用来提示"总线忙"）
   */
-int Modbus_SelfTest(void);
+bool Modbus_Busy(void);
 
 /**
-  * 函    数：把返回码转成能上屏的短字符串
-  * 参    数：code 上面那组返回码
-  * 返 回 值：固定短字符串，直接上屏，不占 RAM
+  * 函    数：取某设备的成功/失败计数
+  */
+void Modbus_DevStats(uint8_t dev_idx, uint32_t *ok, uint32_t *err);
+
+/**
+  * 函    数：CRC16（0xA001 右移写法）
+  */
+uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len);
+
+/**
+  * 函    数：组 0x03 请求帧
+  * 返 回 值：帧长，固定 8
+  */
+uint16_t Modbus_BuildReadReq(uint8_t *buf, uint8_t addr, uint16_t reg, uint16_t num);
+
+/**
+  * 函    数：组 0x10 请求帧
+  * 参    数：buf 至少 9 + 2*count 字节
+  * 返 回 值：帧长 = 9 + 2*count
+  */
+uint16_t Modbus_BuildWriteReq(uint8_t *buf, uint8_t addr, uint16_t reg,
+                              const uint16_t *vals, uint16_t count);
+
+/**
+  * 函    数：校验并解 0x03 应答
+  * 参    数：rsp/n 应答帧；addr 期望从站；count 期望寄存器数；
+  *           data/dlen 输出数据区指针与长度
+  * 返 回 值：MB_OK / MB_ERR_*
+  * 说    明：纯函数，自检和运行时共用。
+  */
+int Modbus_ParseRead(const uint8_t *rsp, uint16_t n, uint8_t addr,
+                     uint16_t count, const uint8_t **data, uint16_t *dlen);
+
+/**
+  * 函    数：校验 0x10 应答（地址/功能码/起始寄存器/数量/CRC）
+  */
+int Modbus_ParseWrite(const uint8_t *rsp, uint16_t n, uint8_t addr,
+                      uint16_t reg, uint16_t count);
+
+/**
+  * 函    数：把返回码转成短字符串（NO RESP / CRC/FRAME / EXCEPTION …）
   */
 const char *Modbus_ErrStr(int code);
 
-#endif
+/**
+  * 函    数：用官方 8 条请求帧逐字节自检（不碰串口）
+  * 返 回 值：0 = 全过；非 0 = 第几项失败（编号见 modbus_rtu.c）
+  * 说    明：覆盖 6 条传感器读帧 + 继电器 DI/DO 读帧 + COM0 写帧。
+  */
+int Modbus_SelfTest(void);
+
+#endif /* __MODBUS_RTU_H */

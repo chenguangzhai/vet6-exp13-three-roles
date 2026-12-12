@@ -64,6 +64,17 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/LoRa/lora.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/ML307/ml307.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Modbus/modbus_rtu.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Modbus/rs485_bus.c
+    # ---- 2026-12-12 按官方实验 13 方案新增 ----
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/App/Role/role.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Adc_Sensor/adc_sensor.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Adc_Key/adc_key.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Sensor/sensor.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Motor/servo_motor.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Cell/cell.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Cell/ec600m.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Json/json_util.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/cJSON/cJSON.c
 )
 
 # Add include paths
@@ -87,6 +98,15 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/LoRa
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/ML307
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Modbus
+    # ---- 2026-12-12 按官方实验 13 方案新增 ----
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/App/Role
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Adc_Sensor
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Adc_Key
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Sensor
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Motor
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Cell
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Json
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/cJSON
 )
 
 # Add project symbols (macros)

@@ -1,3 +1,15 @@
+/**
+  * 命令台（USART1 115200，人读的那一路）
+  *
+  * 设计取舍：所有命令都必须是「打印一下就返回」，不许在命令里等外设。
+  * 因为命令台跑在主循环里，卡住命令台就等于卡住喂狗和 LoRa/Modbus 状态机。
+  * 需要等结果的操作（比如继电器写入、电机动作），只负责下单，结果看日志或
+  * 再敲一次 `sensor` / `motor` 查询。
+  *
+  * 2026-12-12 按官方实验 13 方案重写：命令集从「模块调试」扩到「角色 + 传感器
+  * + 继电器 + 电机 + LoRa + 4G/MQTT + 自检」，旧的 knob/ml307 两条命令被
+  * adc/cell 取代（旋钮模块 Adc_Knob 与新的 ADC-DMA 扫描冲突，已停用）。
+  */
 #include "cli.h"
 
 #include <stdio.h>
@@ -9,15 +21,24 @@
 #include "board.h"           /* LED / 计时 */
 #include "flash_param.h"     /* 掉电参数 */
 #include "rc522.h"           /* 读卡 */
-#include "adc_knob.h"        /* 双旋钮 */
 #include "buzzer.h"          /* 蜂鸣器 */
-#include "lora.h"            /* 收发计数 */
-#include "ml307.h"           /* ML307C(4G)：at 透传与状态查询 */
 #include "pwm_light.h"       /* PA0 调光 PWM */
 
-#define CLI_ECHO        0U    /* 1 = 把收到的字符原样回显（手打命令时看得见输入） */
+#include "role.h"            /* 当前角色 */
+#include "adc.h"            /* ADC_DMA_CH_NUM / g_adc_dma_buf 三通道顺序 */
+#include "adc_sensor.h"      /* PC0 光照 / PC1 烟雾 */
+#include "adc_key.h"         /* PC2 矩阵按键 */
+#include "sensor.h"          /* RS485 传感器 + 继电器 */
+#include "servo_motor.h"     /* 0xFA 步进电机 */
+#include "rs485_bus.h"       /* RS485 总线状态 */
+#include "modbus_rtu.h"      /* Modbus 主站状态 */
+#include "lora.h"            /* LoRa255 */
+#include "cell.h"            /* 4G / MQTT */
+#include "json_util.h"       /* JSON 组包 */
+
+#define CLI_ECHO        0U    /* 1 = 回显输入字符 */
 #define CLI_ARG_MAX     6U
-#define CLI_READ_CHUNK  32U   /* 每次最多吃这么多字节，别让命令把主循环饿住 */
+#define CLI_READ_CHUNK  32U   /* 每次最多吃这么多字节，别把主循环饿住 */
 
 typedef struct
 {
@@ -26,33 +47,44 @@ typedef struct
   const char *help;                    /* help 里显示的一行说明 */
 } cli_cmd_t;
 
-/* 命令处理函数（先声明，下面的表要用） */
 static void Cmd_Help(int argc, char **argv);
 static void Cmd_Stat(int argc, char **argv);
 static void Cmd_Fp(int argc, char **argv);
+static void Cmd_Role(int argc, char **argv);
+static void Cmd_Adc(int argc, char **argv);
+static void Cmd_Sensor(int argc, char **argv);
+static void Cmd_Relay(int argc, char **argv);
+static void Cmd_Motor(int argc, char **argv);
+static void Cmd_Lora(int argc, char **argv);
+static void Cmd_Cell(int argc, char **argv);
+static void Cmd_Json(int argc, char **argv);
+static void Cmd_SelfTest(int argc, char **argv);
 static void Cmd_Rfid(int argc, char **argv);
-static void Cmd_Knob(int argc, char **argv);
+static void Cmd_RfidRead(int argc, char **argv);
 static void Cmd_Beep(int argc, char **argv);
 static void Cmd_Led(int argc, char **argv);
-static void Cmd_At(int argc, char **argv);
-static void Cmd_Ml307(int argc, char **argv);
 static void Cmd_Pwm(int argc, char **argv);
-static void Cmd_RfidRead(int argc, char **argv);
 
-/* 加一条命令 = 在表里加一行，分发逻辑不用改 */
 static const cli_cmd_t s_cmds[] =
 {
-  {"help", Cmd_Help, "列出全部命令"},
-  {"stat", Cmd_Stat, "打印参数/计数/电压等状态"},
-  {"fp",   Cmd_Fp,   "fp 读参数；fp set <id> 改设备号并保存"},
-  {"rfid", Cmd_Rfid, "打印当前卡 UID（读轮询缓存，不干扰寻卡）"},
-  {"knob", Cmd_Knob, "打印两路旋钮 ADC 原始值与电压"},
-  {"beep", Cmd_Beep, "响两声"},
-  {"led",  Cmd_Led,  "led <1-3> 翻转对应 LED"},
-  {"at",   Cmd_At,   "at <指令> 原样发给 4G 模块，如 at AT+CEREG?"},
-  {"ml307", Cmd_Ml307, "查询 4G 状态；ml307 pub 立即发一条上报帧"},
-  {"pwm",  Cmd_Pwm,  "pwm 读亮度；pwm <0-100> 设 PA0 调光占空比"},
-  {"rfidread", Cmd_RfidRead, "rfidread [块0-63] 认证并读一块（默认 1，KEY=FFFFFF）"},
+  {"help",   Cmd_Help,   "列出全部命令"},
+  {"stat",   Cmd_Stat,   "总览：角色/各模块状态/参数"},
+  {"role",   Cmd_Role,   "打印当前角色与模块状态"},
+  {"adc",    Cmd_Adc,    "adc：raw/mv/lux/ppm/按键"},
+  {"sensor", Cmd_Sensor, "打印温湿度/光照/烟雾/继电器状态"},
+  {"relay",  Cmd_Relay,  "relay|relay di|relay do 读；relay <0-3> <0|1> 写"},
+  {"motor",  Cmd_Motor,  "motor 查；motor <0|1|2|3>|home|stop|left|right|abs <坐标>"},
+  {"lora",   Cmd_Lora,   "lora 状态；lora send <json> 透传"},
+  {"cell",   Cmd_Cell,   "cell 状态；cell pub <json> 发一条"},
+  {"mqtt",   Cmd_Cell,   "mqtt status；mqtt pub <json>（同上，取自官方命令名）"},
+  {"json",   Cmd_Json,   "json：组一条采集报文看格式"},
+  {"selftest", Cmd_SelfTest, "selftest 跑全部自检；selftest <模块>"},
+  {"fp",     Cmd_Fp,     "fp 读参数；fp set <id> 改设备号并保存"},
+  {"rfid",   Cmd_Rfid,   "打印当前卡 UID（读轮询缓存）"},
+  {"rfidread", Cmd_RfidRead, "rfidread [块0-63] 认证读一块（KEY=FFFFFF）"},
+  {"beep",   Cmd_Beep,   "响两声"},
+  {"led",    Cmd_Led,    "led <1-3> 翻转对应 LED"},
+  {"pwm",    Cmd_Pwm,    "pwm 读亮度；pwm <0-100> 设 PA0 占空比"},
 };
 
 #define CLI_CMD_COUNT  (sizeof(s_cmds) / sizeof(s_cmds[0]))
@@ -61,11 +93,8 @@ static char     s_line[CLI_LINE_MAX];
 static uint16_t s_len;
 static uint8_t  s_overflow;   /* 本行超长：丢弃到换行为止 */
 
-/**
-  * 函    数：忽略大小写的命令字比较
-  * 参    数：a 输入的命令字；b 表里的命令字
-  * 返 回 值：1 = 相同；0 = 不同
-  */
+/* ==================== 小工具 ==================== */
+
 static uint8_t cli_ieq(const char *a, const char *b)
 {
   while ((*a != '\0') && (*b != '\0'))
@@ -80,11 +109,6 @@ static uint8_t cli_ieq(const char *a, const char *b)
   return (uint8_t)((*a == '\0') && (*b == '\0')) ? 1U : 0U;
 }
 
-/**
-  * 函    数：把字符串转成 0~上限 的整数，非数字返回 -1
-  * 参    数：s 字符串；max 允许的最大值
-  * 返 回 值：>=0 解析结果；-1 非法
-  */
 static int32_t cli_to_int(const char *s, int32_t max)
 {
   char *end = NULL;
@@ -102,6 +126,13 @@ static int32_t cli_to_int(const char *s, int32_t max)
   return (int32_t)v;
 }
 
+static const char *cli_bool(bool v)
+{
+  return v ? "yes" : "no";
+}
+
+/* ==================== 命令实现 ==================== */
+
 static void Cmd_Help(int argc, char **argv)
 {
   uint32_t i;
@@ -109,37 +140,344 @@ static void Cmd_Help(int argc, char **argv)
   (void)argc;
   (void)argv;
 
-  printf("[CLI] commands:\r\n");
+  printf("[CLI] role=%s, commands:\r\n", Role_Name());
   for (i = 0U; i < CLI_CMD_COUNT; i++)
   {
-    printf("  %-6s %s\r\n", s_cmds[i].name, s_cmds[i].help);
+    printf("  %-9s %s\r\n", s_cmds[i].name, s_cmds[i].help);
   }
 }
 
 static void Cmd_Stat(int argc, char **argv)
 {
   const fp_params_t *p = FlashParam_Get();
-  uint32_t i;
+  const sensor_data_t *d = Sensor_Data();
 
   (void)argc;
   (void)argv;
 
-  printf("[CLI] uptime=%lus  rfid v=0x%02X\r\n",
-         (unsigned long)(Board_Millis() / 1000U),
-
-         (unsigned)RC522_ReadVersion());
-  printf("[CLI] lora tx=%lu rx=%lu\r\n",
-         (unsigned long)LoRa_TxCount(),
-         (unsigned long)LoRa_RxCount());
-  printf("[CLI] fp id=%u period=%ums station=%s\r\n",
-         (unsigned)p->device_id, (unsigned)p->report_ms, p->station);
-  for (i = 0U; i < ADC_KNOB_NUM; i++)
+  printf("[CLI] role=%s uptime=%lus fp_id=%u period=%ums\r\n",
+         Role_Name(), (unsigned long)(Board_Millis() / 1000U),
+         (unsigned)p->device_id, (unsigned)p->report_ms);
+  printf("[CLI] lora=%s cell=%s rs485_owner=%u modbus=%s\r\n",
+         LoRa_StateStr(), Cell_StateStr(),
+         (unsigned)Rs485Bus_Owner(),
+         Modbus_Busy() ? "busy" : "idle");
+  printf("[CLI] adc lux=%lu ppm=%u mv=%u/%u/%u\r\n",
+         (unsigned long)Adc_Sensor_Lux(), (unsigned)Adc_Sensor_SmokePpm(),
+         (unsigned)Adc_Sensor_Mv(ADC_IDX_LUX),
+         (unsigned)Adc_Sensor_Mv(ADC_IDX_SMOKE),
+         (unsigned)Adc_Sensor_Mv(ADC_IDX_KEY));
+  if (d != NULL)
   {
-    printf("[CLI] knob%lu raw=%u mv=%umV\r\n",
-           (unsigned long)i,
-           (unsigned)Adc_Knob_Raw((uint8_t)i),
-           (unsigned)Adc_Knob_MilliVolt((uint8_t)i));
+    printf("[CLI] air temp=%.1f hum=%.1f valid=0x%02X\r\n",
+           (double)d->temp_c, (double)d->humi_pct, (unsigned)d->valid_mask);
   }
+  printf("[CLI] relay DI=0x%X DO=0x%X valid=%s\r\n",
+         (unsigned)Sensor_RelayDI(), (unsigned)Sensor_RelayDO(),
+         cli_bool(Sensor_RelayValid()));
+}
+
+static void Cmd_Role(int argc, char **argv)
+{
+  (void)argc;
+  (void)argv;
+  Role_Print();
+}
+
+static void Cmd_Adc(int argc, char **argv)
+{
+  uint8_t i;
+
+  (void)argc;
+  (void)argv;
+
+  for (i = 0U; i < ADC_DMA_CH_NUM; i++)
+  {
+    printf("[CLI] adc%u raw=%u mv=%umV\r\n",
+           (unsigned)i,
+           (unsigned)Adc_Sensor_Raw(i),
+           (unsigned)Adc_Sensor_Mv(i));
+  }
+  printf("[CLI] lux=%lu ppm=%u key=%s(%d)\r\n",
+         (unsigned long)Adc_Sensor_Lux(),
+         (unsigned)Adc_Sensor_SmokePpm(),
+         AdcKey_Str(AdcKey_Peek()), (int)AdcKey_Peek());
+}
+
+static void Cmd_Sensor(int argc, char **argv)
+{
+  const sensor_data_t *d = Sensor_Data();
+
+  (void)argc;
+  (void)argv;
+
+  if (d == NULL)
+  {
+    printf("[CLI] sensor: not ready\r\n");
+    return;
+  }
+  printf("[CLI] sensor t=%.1fC h=%.1f%% lux=%lu smoke=%uppm\r\n",
+         (double)d->temp_c, (double)d->humi_pct,
+         (unsigned long)d->lux, (unsigned)d->smoke_ppm);
+  printf("[CLI] sensor co2=%u o2=%.1f%% press=%.1f pm25=%u pm10=%u\r\n",
+         (unsigned)d->co2_ppm, (double)d->o2_pct, (double)d->pressure,
+         (unsigned)d->pm25, (unsigned)d->pm10);
+  printf("[CLI] sensor valid=0x%02X age=%lums relay DI=0x%X DO=0x%X\r\n",
+         (unsigned)d->valid_mask,
+         (unsigned long)(Board_Millis() - d->timestamp_ms),
+         (unsigned)Sensor_RelayDI(), (unsigned)Sensor_RelayDO());
+}
+
+static void Cmd_Relay(int argc, char **argv)
+{
+  int32_t ch;
+  int32_t on;
+
+  if (argc == 1)
+  {
+    printf("[CLI] relay DI=0x%X DO=0x%X valid=%s\r\n",
+           (unsigned)Sensor_RelayDI(), (unsigned)Sensor_RelayDO(),
+           cli_bool(Sensor_RelayValid()));
+    return;
+  }
+
+  if ((argc == 2) && ((cli_ieq(argv[1], "di") == 1U) || (cli_ieq(argv[1], "do") == 1U)))
+  {
+    /* 方案 §7.13 的 relay di / relay do：单独读，便于只关心一路时少打字 */
+    if (cli_ieq(argv[1], "di") == 1U)
+    {
+      printf("[CLI] relay DI=0x%X valid=%s\r\n",
+             (unsigned)Sensor_RelayDI(), cli_bool(Sensor_RelayValid()));
+    }
+    else
+    {
+      printf("[CLI] relay DO=0x%X valid=%s\r\n",
+             (unsigned)Sensor_RelayDO(), cli_bool(Sensor_RelayValid()));
+    }
+    return;
+  }
+
+  if (argc == 2)
+  {
+    /* relay mask <0-15>：一次写 4 路，bit0=COM0 */
+    int32_t mask = cli_to_int(argv[1], 15);
+    if (mask < 0)
+    {
+      printf("[CLI] usage: relay | relay di | relay do | relay <ch 0-3> <0|1> | relay mask <0-15>\r\n");
+      return;
+    }
+    printf("[CLI] relay mask=0x%X %s\r\n", (unsigned)mask,
+           Sensor_RelayWriteMask((uint8_t)mask) ? "queued" : "busy");
+    return;
+  }
+
+  if ((argc == 3) && (cli_ieq(argv[1], "mask") == 1U))
+  {
+    int32_t mask = cli_to_int(argv[2], 15);
+    if (mask < 0)
+    {
+      printf("[CLI] usage: relay mask <0-15>\r\n");
+      return;
+    }
+    printf("[CLI] relay mask=0x%X %s\r\n", (unsigned)mask,
+           Sensor_RelayWriteMask((uint8_t)mask) ? "queued" : "busy");
+    return;
+  }
+
+  if (argc != 3)
+  {
+    printf("[CLI] usage: relay | relay di | relay do | relay <ch 0-3> <0|1> | relay mask <0-15>\r\n");
+    return;
+  }
+
+  ch = cli_to_int(argv[1], 3);
+  on = cli_to_int(argv[2], 1);
+  if ((ch < 0) || (on < 0))
+  {
+    printf("[CLI] usage: relay <ch 0-3> <0|1>\r\n");
+    return;
+  }
+  printf("[CLI] relay ch%ld -> %s %s\r\n", (long)ch, (on != 0) ? "ON" : "OFF",
+         Sensor_RelayWrite((uint8_t)ch, on != 0) ? "queued" : "busy");
+}
+
+static void Cmd_Motor(int argc, char **argv)
+{
+  uint32_t tx, ack, err;
+
+  if (argc == 1)
+  {
+    ServoMotor_Stats(&tx, &ack, &err);
+    printf("[CLI] motor stat=%s pos=%ld busy=%s\r\n",
+           ServoMotor_StatusStr(), (long)ServoMotor_Position(),
+           cli_bool(ServoMotor_Busy()));
+    printf("[CLI] motor frame tx=%lu ack=%lu err=%lu\r\n",
+           (unsigned long)tx, (unsigned long)ack, (unsigned long)err);
+    return;
+  }
+
+  if (cli_ieq(argv[1], "home") == 1U)
+  {
+    printf("[CLI] motor home %s\r\n", cli_bool(ServoMotor_Home()));
+    return;
+  }
+  if (cli_ieq(argv[1], "stop") == 1U)
+  {
+    printf("[CLI] motor stop %s\r\n", cli_bool(ServoMotor_Stop()));
+    return;
+  }
+  if (cli_ieq(argv[1], "left") == 1U)
+  {
+    printf("[CLI] motor left %s\r\n", cli_bool(ServoMotor_MoveAbs(MOTOR_POS_LEFT)));
+    return;
+  }
+  if (cli_ieq(argv[1], "right") == 1U)
+  {
+    printf("[CLI] motor right %s\r\n", cli_bool(ServoMotor_MoveAbs(MOTOR_POS_RIGHT)));
+    return;
+  }
+  if (cli_ieq(argv[1], "abs") == 1U)
+  {
+    /* motor abs <坐标>：脉冲坐标，可负（官方 0xFFFE7000 那种负数用十进制 -102400） */
+    char *end = NULL;
+    long  pos;
+
+    if (argc < 3)
+    {
+      printf("[CLI] usage: motor abs <坐标>（int32，可负）\r\n");
+      return;
+    }
+    pos = strtol(argv[2], &end, 10);
+    if ((end == NULL) || (*end != '\0') || (pos < -2147483647L - 1L) || (pos > 2147483647L))
+    {
+      printf("[CLI] usage: motor abs <坐标>（int32，可负）\r\n");
+      return;
+    }
+    printf("[CLI] motor abs %ld %s\r\n", pos,
+           cli_bool(ServoMotor_MoveAbs((int32_t)pos)));
+    return;
+  }
+
+  /* motor <value>：与 LoRa 下行 {"cmd":"motor","value":"x"} 同一条路径 */
+  printf("[CLI] motor value=%s %s\r\n", argv[1],
+         cli_bool(ServoMotor_HandleValue(argv[1])));
+}
+
+static void Cmd_Lora(int argc, char **argv)
+{
+  if ((argc >= 2) && (cli_ieq(argv[1], "send") == 1U))
+  {
+    if (argc < 3)
+    {
+      printf("[CLI] usage: lora send <json>（命令里不能带空格）\r\n");
+      return;
+    }
+    if (!LoRa_Ready())
+    {
+      printf("[CLI] lora not ready (%s)\r\n", LoRa_StateStr());
+      return;
+    }
+    printf("[CLI] lora send %s\r\n", cli_bool(LoRa_SendJson(argv[2])));
+    return;
+  }
+
+  printf("[CLI] lora state=%s ready=%s\r\n",
+         LoRa_StateStr(), cli_bool(LoRa_Ready()));
+  printf("[CLI] lora info=%s\r\n", LoRa_Info());
+}
+
+static void Cmd_Cell(int argc, char **argv)
+{
+  uint32_t ok, err;
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "pub") == 1U))
+  {
+    if (argc < 3)
+    {
+      printf("[CLI] usage: cell pub <json>（命令里不能带空格）\r\n");
+      return;
+    }
+    if (!Cell_Ready())
+    {
+      printf("[CLI] cell not ready (%s)\r\n", Cell_StateStr());
+      return;
+    }
+    printf("[CLI] cell pub %s\r\n", cli_bool(Cell_Publish(argv[2])));
+    return;
+  }
+
+  Cell_Stats(&ok, &err);
+  printf("[CLI] cell state=%s ready=%s ok=%lu err=%lu\r\n",
+         Cell_StateStr(), cli_bool(Cell_Ready()),
+         (unsigned long)ok, (unsigned long)err);
+}
+
+static void Cmd_Json(int argc, char **argv)
+{
+  char buf[JSON_BUF_SMALL];
+  const sensor_data_t *d = Sensor_Data();
+  char temp[8];
+  char hum[8];
+  uint16_t n;
+
+  (void)argc;
+  (void)argv;
+
+  if (d != NULL)
+  {
+    (void)snprintf(temp, sizeof(temp), "%.1f", (double)d->temp_c);
+    (void)snprintf(hum, sizeof(hum), "%.1f", (double)d->humi_pct);
+  }
+  else
+  {
+    (void)snprintf(temp, sizeof(temp), "--");
+    (void)snprintf(hum, sizeof(hum), "--");
+  }
+
+  n = Json_BuildSensor(temp, hum, Adc_Sensor_Lux(), Adc_Sensor_SmokePpm(),
+                       buf, sizeof(buf));
+  printf("[CLI] json(%u)=%s\r\n", (unsigned)n, (n != 0U) ? buf : "(build fail)");
+}
+
+static void Cmd_SelfTest(int argc, char **argv)
+{
+  int r;
+
+  /* 不带参数 = 全部跑一遍；带参数只跑一个模块，方便定位 */
+  if ((argc >= 2) && (cli_ieq(argv[1], "json") == 1U))
+  {
+    r = Json_SelfTest();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "lora") == 1U))
+  {
+    r = LoRa_SelfTest();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "modbus") == 1U))
+  {
+    r = Modbus_SelfTest();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "adc") == 1U))
+  {
+    r = Adc_Sensor_SelfTest();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "sensor") == 1U))
+  {
+    r = Sensor_SelfTest();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "motor") == 1U))
+  {
+    r = ServoMotor_SelfTest();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "cell") == 1U))
+  {
+    r = Cell_SelfTest();
+  }
+  else
+  {
+    r = Role_SelfTest();
+  }
+
+  printf("[CLI] selftest %s (%d)\r\n", (r == 0) ? "PASS" : "FAIL", r);
 }
 
 static void Cmd_Fp(int argc, char **argv)
@@ -150,7 +488,7 @@ static void Cmd_Fp(int argc, char **argv)
 
   if (argc == 1)
   {
-    FlashParam_Print();            /* 与上电那行同一格式，方便对照 */
+    FlashParam_Print();
     return;
   }
 
@@ -163,9 +501,9 @@ static void Cmd_Fp(int argc, char **argv)
       return;
     }
 
-    t = *FlashParam_Get();          /* 拷一份再改，不就地动内部缓存 */
+    t = *FlashParam_Get();
     t.device_id = (uint16_t)id;
-    ok = FlashParam_Set(&t);        /* 内部回读逐字节比对，约 20~40ms */
+    ok = FlashParam_Set(&t);
     printf("[CLI] fp set id=%ld %s\r\n", (long)id, (ok != 0U) ? "ok" : "FAIL");
     return;
   }
@@ -181,8 +519,6 @@ static void Cmd_Rfid(int argc, char **argv)
   (void)argc;
   (void)argv;
 
-  /* 只读 RC522_Task 维护的缓存，不碰芯片 —— 否则会和 300ms 轮询抢卡：
-     读走就 HALT，Task 下一轮寻不到卡，会误报 "card removed"。 */
   if (RC522_GetLastCard(uid, &type) == 0U)
   {
     printf("[CLI] rfid no card (v=0x%02X)\r\n", (unsigned)RC522_ReadVersion());
@@ -193,55 +529,10 @@ static void Cmd_Rfid(int argc, char **argv)
          (unsigned)uid[2], (unsigned)uid[3], (unsigned)type);
 }
 
-static void Cmd_Knob(int argc, char **argv)
-{
-  uint32_t i;
-
-  (void)argc;
-  (void)argv;
-
-  for (i = 0U; i < ADC_KNOB_NUM; i++)
-  {
-    printf("[CLI] knob%lu raw=%u mv=%umV\r\n",
-           (unsigned long)i,
-           (unsigned)Adc_Knob_Raw((uint8_t)i),
-           (unsigned)Adc_Knob_MilliVolt((uint8_t)i));
-  }
-}
-
-static void Cmd_Beep(int argc, char **argv)
-{
-  (void)argc;
-  (void)argv;
-
-  Buzzer_Beep(80U, 60U, 2U);        /* 非阻塞：节拍由 Buzzer_Task 推进 */
-  printf("[CLI] beep\r\n");
-}
-
-static void Cmd_Led(int argc, char **argv)
-{
-  int32_t n;
-
-  if (argc != 2)
-  {
-    printf("[CLI] usage: led <1-3>\r\n");
-    return;
-  }
-
-  n = cli_to_int(argv[1], 3);
-  if ((n < 1) || (n > 3))
-  {
-    printf("[CLI] usage: led <1-3>\r\n");
-    return;
-  }
-  Board_GPIO_Toggle((Board_OUTPUT_ch_t)(n - 1));
-  printf("[CLI] led%ld toggled\r\n", (long)n);
-}
-
 static void Cmd_RfidRead(int argc, char **argv)
 {
   static const uint8_t key[6] = {0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU};
-  static uint8_t s_rc_inited;      /* 命令台自带初始化：EN_RFID 只决定是否自动轮询 */
+  static uint8_t s_rc_inited;
   uint8_t uid[4] = {0U, 0U, 0U, 0U};
   uint8_t buf[16];
   int32_t block = 1;
@@ -287,6 +578,35 @@ static void Cmd_RfidRead(int argc, char **argv)
   printf("\r\n");
 }
 
+static void Cmd_Beep(int argc, char **argv)
+{
+  (void)argc;
+  (void)argv;
+
+  Buzzer_Beep(80U, 60U, 2U);
+  printf("[CLI] beep\r\n");
+}
+
+static void Cmd_Led(int argc, char **argv)
+{
+  int32_t n;
+
+  if (argc != 2)
+  {
+    printf("[CLI] usage: led <1-3>\r\n");
+    return;
+  }
+
+  n = cli_to_int(argv[1], 3);
+  if ((n < 1) || (n > 3))
+  {
+    printf("[CLI] usage: led <1-3>\r\n");
+    return;
+  }
+  Board_GPIO_Toggle((Board_OUTPUT_ch_t)(n - 1));
+  printf("[CLI] led%ld toggled\r\n", (long)n);
+}
+
 static void Cmd_Pwm(int argc, char **argv)
 {
   int32_t v;
@@ -311,11 +631,8 @@ static void Cmd_Pwm(int argc, char **argv)
   printf("[CLI] pwm=%u%%\r\n", (unsigned)PwmLight_Set((uint8_t)v));
 }
 
-/**
-  * 函    数：把一行按空格切成参数并分发到命令表
-  * 参    数：line 已去掉行尾的完整命令行，会被就地改成多个 '\0' 结尾的片段
-  * 返 回 值：无
-  */
+/* ==================== 行缓冲与分发 ==================== */
+
 static void Cli_Exec(char *line)
 {
   char *argv[CLI_ARG_MAX];
@@ -335,7 +652,7 @@ static void Cli_Exec(char *line)
     }
     if (argc >= CLI_ARG_MAX)
     {
-      break;                        /* 参数太多：多的丢掉，不报错 */
+      break;
     }
     argv[argc] = p;
     argc++;
@@ -366,11 +683,6 @@ static void Cli_Exec(char *line)
   printf("[CLI] unknown '%s', try 'help'\r\n", argv[0]);
 }
 
-/**
-  * 函    数：初始化命令台（清行缓冲并打欢迎行）
-  * 参    数：无
-  * 返 回 值：无
-  */
 void Cli_Init(void)
 {
   s_len = 0U;
@@ -379,13 +691,6 @@ void Cli_Init(void)
          (unsigned)CLI_CMD_COUNT);
 }
 
-/**
-  * 函    数：从日志口收字节、拼行、执行（主循环每轮调一次，非阻塞）
-  * 参    数：无
-  * 返 回 值：无
-  * 注    意：一次最多吃 CLI_READ_CHUNK 字节，收不满一行就立刻返回，
-  *           不会像 while 等回车那样把 LED 心跳卡住。
-  */
 void Cli_Task(void)
 {
   uint8_t buf[CLI_READ_CHUNK];
@@ -414,7 +719,7 @@ void Cli_Task(void)
 
     if (c == '\r')
     {
-      continue;                     /* CRLF 只认 '\n'，多余的 '\r' 直接丢 */
+      continue;                     /* CRLF 只认 '\n' */
     }
     if (c == '\n')
     {
@@ -432,91 +737,15 @@ void Cli_Task(void)
       }
       continue;
     }
-    if ((c == 0x08U) || (c == 0x7FU))   /* 退格 */
+
+    if (s_len < (uint16_t)(CLI_LINE_MAX - 1U))
     {
-      if (s_len > 0U)
-      {
-        s_len--;
-      }
-      continue;
-    }
-    if (s_len >= (uint16_t)(CLI_LINE_MAX - 1U))
-    {
-      s_overflow = 1U;              /* 超长：本行作废，等换行再回提示 */
-      continue;
-    }
-    s_line[s_len] = (char)c;
-    s_len++;
-  }
-}
-
-/* ==========================================================================
- * WiFi（ESP8266）：at 透传 / 状态查询
- * ========================================================================== */
-
-/**
-  * 说    明：把命令行剩下的部分原样发给 4G 模块。
-  *           `at AT+CEREG?` → 模块收到 "AT+CEREG?\r\n"
-  *           参数里的空格会被保留（用空格把 argv 重新拼起来），
-  *           所以 `at AT+MQTTCFG="clean",1,1` 这种带等号/引号的也能直接用
-  *           （引号里不能有空格，CLI 按空格切词）。
-  * 注    意：状态机正在等某步响应时透传指令，可能被当成那步的响应；
-  *           调试最好等 ml307 显示 READY 再用，或者直接用 USB-TTL 单独调模块。
-  */
-static void Cmd_At(int argc, char **argv)
-{
-  char     buf[CLI_LINE_MAX];
-  uint16_t n = 0U;
-  int      i;
-
-  if (argc < 2)
-  {
-    printf("[CLI] 用法：at <指令>，例：at AT / at AT+CEREG? / at AT+CSQ\r\n");
-    return;
-  }
-
-  buf[0] = '\0';
-  for (i = 1; i < argc; i++)
-  {
-    int w = snprintf(buf + n, sizeof(buf) - n, "%s%s",
-                     (i > 1) ? " " : "", argv[i]);
-    if (w <= 0)
-    {
-      break;
-    }
-    n = (uint16_t)(n + (uint16_t)w);
-    if (n >= (uint16_t)sizeof(buf))
-    {
-      n = (uint16_t)(sizeof(buf) - 1U);
-      break;
-    }
-  }
-
-  if (Ml307_SendLine(buf) == 0U)
-  {
-    printf("[CLI] at 发送失败：串口忙或参数为空\r\n");
-    return;
-  }
-  printf("[CLI] at: %s\r\n", buf);
-}
-
-/**
-  * 说    明：查 4G 状态；带 pub 参数时立刻补发一条上报 JSON（验收网页出数用）。
-  */
-static void Cmd_Ml307(int argc, char **argv)
-{
-  if ((argc >= 2) && (strcmp(argv[1], "pub") == 0))
-  {
-    if (Ml307_PublishDemo())
-    {
-      printf("[CLI] ml307: 已排上一条上报\r\n");
+      s_line[s_len] = (char)c;
+      s_len++;
     }
     else
     {
-      printf("[CLI] ml307: 现在发不了（没 READY 或上一包还没发完），先看 ml307 状态\r\n");
+      s_overflow = 1U;              /* 超长：整行丢弃，等换行时统一报 */
     }
-    return;
   }
-
-  Ml307_PrintStat();
 }

@@ -45,6 +45,15 @@
 #include "rx8010.h"      /* RX8010SJ RTC：I2C2 PB10/PB11 */
 #include "can_tja1050.h" /* CAN：PD0/PD1 重映射 2 */
 #include "pwm_light.h"   /* PA0 = TIM2_CH1 0~10V 调光 PWM */
+/* ===== 2026-12-12 按官方实验 13 方案新增：角色层 + 全传感器 ===== */
+#include "role.h"         /* 角色层：采集节点 / 电机节点 / 网关 三选一 */
+#include "adc_sensor.h"   /* 模拟量：PC0 光照 + PC1 烟雾（ADC1 三通道 DMA 连续扫描） */
+#include "adc_key.h"      /* ADC 矩阵按键：PC2，50ms 复采消抖 */
+#include "sensor.h"       /* RS485 多从站传感器 + 4 路继电器（Modbus 设备表） */
+#include "servo_motor.h"  /* 0xFA 私有协议步进电机（RS485，与 Modbus 共用总线） */
+#include "json_util.h"    /* 官方 JSON 报文组包/解包（cJSON） */
+#include "cell.h"         /* 4G/MQTT：EC600M(官方) 或 ML307C，编译期二选一 */
+#include "rs485_bus.h"    /* RS485 单总线仲裁 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -65,7 +74,7 @@
 #define EN_BUZZER       0   /* 蜂鸣器 */
 #define EN_RFID         0   /* RC522 读卡 */
 #define EN_FLASH_PARAM  1   /* 片内 Flash 参数：练手板可验 */
-#define EN_4G_LORA_485  0   /* ML307 / LoRa / Modbus485 通信 */
+#define EN_4G_LORA_485  0   /* 旧通道：已由 Role_Task 接管（LoRa/Cell/Modbus），保持 0 */
 #define EN_CLI          1   /* 命令台：走 USART1，练手板可验 */
 #define EN_PWM_LIGHT    1   /* PA0 调光 PWM：1kHz，顶层 `pwm <0-100>` 调 */
 /* USER CODE END PD */
@@ -288,11 +297,13 @@ int main(void)
   /* 波特率自检：一眼看出 .ioc 有没有重新 Generate Code。
      VET6：debug=USART1、4G=UART4(115200)、485=UART5(9600)、LoRa/ZigBee=USART3(115200)、WiFi/BLE=USART2(115200)。
      这里要是还是老值/老端口，说明 CubeMX 没重新生成，通讯必然不通/乱码。 */
-  printf("[UART] debug(USART1)=%u 4g(UART4)=%u rs485(UART5)=%u lora(USART3)=%u\r\n",
+  printf("[UART] debug(USART1)=%u 4g(UART4)=%u rs485(UART5)=%u lora(USART3)=%u wifi(USART2)=%u\r\n",
          (unsigned)huart1.Init.BaudRate,
          (unsigned)huart4.Init.BaudRate,
          (unsigned)huart5.Init.BaudRate,
-         (unsigned)huart3.Init.BaudRate);
+         (unsigned)huart3.Init.BaudRate,
+         (unsigned)huart2.Init.BaudRate);
+  printf("[ROLE] %s\r\n", Role_Name());
 
   /* Modbus 上电自检：暂时屏蔽——当前没接温湿度传感器，自检结果和后续
      超时日志都是噪音，干扰蜂鸣器/电机/第五键的验收。接回传感器后恢复本节。 */
@@ -309,6 +320,12 @@ int main(void)
   Ml307_Init();
 #endif
 
+  /* 角色层：按 APP_ROLE_* 决定初始化哪些模块。
+     采集节点 = ADC 传感器 + 温湿度/继电器 + LoRa255；
+     电机节点 = 0xFA 步进电机 + ADC 按键 + LoRa255；
+     网关     = LoRa255 收节点数据 + 4G/MQTT 上云。 */
+  Role_Init();
+
 #if EN_CLI
   Cli_Init();
 #endif
@@ -322,6 +339,9 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     Led_Heartbeat_Task(); /* 常驻：LED1 每 500ms 翻转，板子活着的肉眼信号 */
+
+    /* 角色任务：采集/上报/转发/电机控制，内部全非阻塞 */
+    Role_Task();
 
 #if EN_KEY_ADC
     Adc_Knob_Task();

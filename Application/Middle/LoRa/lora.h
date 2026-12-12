@@ -1,116 +1,122 @@
 /**
-  * LoRa 上报层：E22-400T22D 透传 + 自定义 ASCII 帧
+  * LoRa255（E22-400T22D 兼容 255mesh 固件）配置 + JSON 透传
   *
-  * ================== 接线（ZET6 这一侧）==================
-  *   USART1 (PA9=TX / PA10=RX) 9600 8N1 ←→ E22 的 RXD / TXD
-  *   E22 的 M0、M1 都接 GND（模式 0 = 透传），AUX 悬空
-  *   E22 的 VCC 给 3.3V（22dBm 型号建议 ≥3.3V，且串口电平就是 3.3V）
-  *   ⚠ 2026-12-11 起 USART1 先借给 ML307C（4G）验收，本模块线要拔掉；
-  *     验收后 LoRa 改挂 UART5(PC12/PD2)，见 LORA_ENABLE 处注释。
+  * 官方依据：节点/网关工程 HARDWARE/LORA/lora.c、Lora.h（实验 10、实验 13）
   *
-  *   为什么挑 USART1：赛板原理图上 USART1 就是给 WiFi / ZigBee / LoRa 这类
-  *   无线模块留的口，USART2(PA2/PA3) 是 CH340G 日志口，UART4 给了 485 传感器。
-  *   三口各就各位，谁都不抢谁。
+  * 与旧版（2026-12-11 之前的 E22 透传 + $D ASCII 帧）的区别：
+  *   1. 上电先按官方 8 条二进制配置帧初始化模块（ATWR/ATCI），不是直接透传；
+  *   2. 业务数据一律 JSON（官方实验 13 的格式），不再有 $D/$PING 自定义帧；
+  *   3. 配置帧与业务帧分离：配置阶段收到的回显不送业务解析。
   *
-  * ================== 为什么用 ASCII 而不是二进制 ==================
-  *   E22 空口自带 FEC + CRC，出错整包丢弃，不会把错数据交上来，
-  *   所以应用层不必再叠一层 CRC —— 叠了只是让 PC 端串口助手更难写。
-  *   串口助手里直接能看懂 $D,17,26.8,45.1,1234 这样的行，现场排查最快。
+  * 官方配置帧（逐字节照抄，校验和/差异见方案 §7.8 / §12.3）：
+  *   ATWR 网络 ID  41 54 57 52 05 12 00 00 00 0D    ← 节点版 000000、网关版 000001
+  *   ATWR 频段     41 54 57 52 03 2E 00 0D
+  *   ATWR 信道     41 54 57 52 03 04 07 0D
+  *   ATWR 速率     41 54 57 52 03 3E 00 0D
+  *   ATWR 功率     41 54 57 52 03 00 1B 0D          ← 与下一条完全相同，官方文档疑点
+  *   ATWR 功能状态 41 54 57 52 03 00 1B 0D
+  *   ATWR 回环次数 41 54 57 52 03 1D FF 0D
+  *   ATCI 读信息   41 54 43 49 0D
   *
-  *   代价是字节多：2.4kbps 空速下约 300 字节/秒，一帧 30 字节约 100ms 空中时间。
-  *   所以上报周期定 2s，别贪快。
-  *
- * ================== 帧格式（v1，2026-12-10 定稿）==================
- *   上行（板 → 4G 节点 / PC）
- *     $D,<ver>,<id>,<seq>,<t>,<h>,<lux>,<mv>,<flags>\r\n
- *       例：$D,1,7,42,26.83,45.12,176209,1606,3
- *       ver 固定 1；id 取 Flash 参数 device_id；seq 0~255 看丢包；
- *       t/h 两位小数（-5.06 表示 -5.06℃）；lux 0 = 未接；
- *       mv 旋钮电压；flags bit0 温湿有效 / bit1 光照有效 /
- *       bit2 有卡在场 / bit3 有采集错误。
- *   下行（PC / 4G 节点 → 板）
- *     $PING\r\n                     → 板回 $P,<seq>\r\n
- *   兼容：旧的 4 段格式 $D,<seq>,<t>,<h>,<mv> 由**接收端**按逗号数区分，
- *         发送端一律发 v1。详见知识库「LoRa 节点帧协议 v1 定稿」。
- */
+  * 接口设计与官方一致：Module_send_data_MESH() 本质就是串口透传，
+  * 组包/解析在业务层（role.c + json_util.c）做。
+  */
 #ifndef __LORA_H
 #define __LORA_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "uart_app.h"
-#include "modbus_rtu.h"
+#include "role.h"   /* 只为 APP_ROLE_*：决定 LoRa 网络 ID（节点 000000 / 网关 000001） */
 
-/* ==================== 现场配置（进场只改这一段）==================== */
+/* ==================== 现场配置 ==================== */
 
-/* 1 = 启用；0 = 整个 LoRa 层编成空函数，整段编掉
-   2026-12-09 21:38 曾置 0（专注 LCD、让日志干净）；
-   2026-12-10 17:55 改回 1：要验帧协议 v1 的实际收发。
-   2026-12-11 20:35 又置 0：USART1(PA9/PA10) 让给 ML307C 4G 模块做验收，
-   LoRa 模块线先拔掉（别和 4G 抢同一个串口）。4G 验收通过后把 LoRa 挪到
-   UART5(PC12/PD2)，再把这里改回 1、同时改 LORA_UART_CH，main.c 不用动。 */
-#define LORA_ENABLE        0
+/* 1 = 启用；0 = 整段编成空函数 */
+#define LORA_ENABLE         1
 
-/* 挂哪个串口。UART_LORA = USART3(PD8/PD9)，115200（例程 10 与引脚表一致） */
-#define LORA_UART_CH       UART_LORA
+/* USART3(PD8/PD9) 115200，经 SGM3157 与 WiFi/BLE 共用一路，板上选通 */
+#define LORA_UART_CH        UART_LORA
 
-#define LORA_REPORT_MS     2000U    /* 上报周期；2.4k 空速下 2s 很宽松 */
-#define LORA_TX_GAP_MS     300U     /* 两帧最小间隔，防止模块内部缓冲堆积 */
-#define LORA_TX_LINE_MAX   96U      /* 单帧最大长度（含 \r\n） */
-#define LORA_RX_LINE_MAX   96U      /* 单行最大长度，超了整行丢弃 */
+/* 统一网络 ID：官方节点版 000000、网关版 000001，同一网络里必须一致。
+   这里按角色自动选：节点（NODE1/NODE2）= 0x000000，网关 = 0x000001。
+   烧录后仍建议用 CLI `lora info`（ATCI）读回确认，别只信写成功。 */
+#if APP_ROLE_GATEWAY
+#define LORA_NETWORK_ID     0x000001UL
+#else
+#define LORA_NETWORK_ID     0x000000UL
+#endif
 
-/* 1 = 往日志口打收发的每一行；定版前改 0。
-   日志口是 USART2(115200)，和 LoRa 口是两路，不会互相干扰。 */
-#define LORA_LOG_EN        1
+/* 业务 JSON 最大长度（{"Temp":"-12.3","Hum":"100.0","ILL":"200000","SMOKE":"10000"} ≈ 60B） */
+#define LORA_JSON_MAX       160U
+
+/* 判一帧 JSON 结束：最后字节后再静默这么久（115200 下一包 JSON 通常 <10ms） */
+#define LORA_RX_GAP_MS      30U
+
+/* 两条发送之间的最小间隔 */
+#define LORA_TX_GAP_MS      100U
+
+/* 配置帧间隔（官方用 delay 600ms，这里非阻塞排队） */
+#define LORA_CFG_GAP_MS     200U
+
+/* 1 = 打收发日志（USART1），现场排查用；定版可关 */
+#define LORA_LOG_EN         1
+
+typedef enum
+{
+    LORA_ST_IDLE = 0,
+    LORA_ST_CONFIG,     /* 正在按序发配置帧 */
+    LORA_ST_INFO,       /* 发 ATCI、等模块信息 */
+    LORA_ST_READY       /* 配置完成，业务透传 */
+} lora_state_t;
+
+/* 收到一帧 JSON 的回调（在 LoRa_Task 上下文；json 以 NUL 结尾） */
+typedef void (*lora_rx_cb_t)(const char *json, uint16_t len);
 
 /**
-  * 函    数：LoRa 层初始化
-  * 参    数：无
-  * 返 回 值：无
-  * 注    意：不碰硬件，只清状态和清一次接收缓冲。
-  *           必须在 Uart_Init() 之后调用（依赖串口层已绑定 USART1）。
+  * 函    数：初始化（只清状态；Uart_Init 之后调用）
   */
 void LoRa_Init(void);
 
 /**
-  * 函    数：LoRa 主循环轮询
-  * 参    数：无
-  * 返 回 值：无
-  * 注    意：非阻塞。做两件事：
-  *           1) 把收到的字节攒成行，认 $PING 并回 $P,<seq>；
-  *           2) 每 LORA_REPORT_MS 取一次 Modbus 数据 + 旋钮电压，组 $D 帧发出。
-  *           没采到有效数据时**照发**，靠 flags 的 bit0 说明无效
-  *           —— 否则对面分不清「没采到」和「设备没上电」。
+  * 函    数：周期任务：推进配置状态机、收 JSON 帧、超时恢复
   */
 void LoRa_Task(void);
 
 /**
-  * 函    数：原样发一行（自动补 \r\n）
-  * 参    数：s 要发的字符串，不需要自己带换行
-  * 返 回 值：1 = 已发出，0 = 参数非法
+  * 函    数：是否已配置完成、可收发
   */
-uint8_t LoRa_SendLine(const char *s);
+bool LoRa_Ready(void);
 
 /**
-  * 函    数：把一包传感器数据组帧并发出
-  * 参    数：mb Modbus 采集结果；mv 旋钮电压毫伏
-  * 返 回 值：1 = 已发出，0 = 参数非法/组帧失败
-  * 注    意：数值格式化不用 %f（newlib-nano 打浮点又慢又费 flash），
-  *           内部按整数拆位拼串。
+  * 函    数：发一帧 JSON（非阻塞入队，自动补 0x0D 0x0A？不补：官方直接透传原文）
+  * 返 回 值：true = 已入队
   */
-uint8_t LoRa_ReportSensor(const mb_data_t *mb, uint16_t mv);
+bool LoRa_SendJson(const char *json);
 
 /**
-  * 函    数：取累计发送帧数
-  * 参    数：无
-  * 返 回 值：成功发出的帧数，含 PONG 应答
+  * 函    数：发一条电机命令 {"cmd":"motor","value":"<value>"}
   */
-uint32_t LoRa_TxCount(void);
+bool LoRa_SendMotorCommand(const char *value);
 
 /**
-  * 函    数：取累计收到的行数
-  * 参    数：无
-  * 返 回 值：收到并处理的完整行数
+  * 函    数：设置收帧回调
   */
-uint32_t LoRa_RxCount(void);
+void LoRa_SetRxHandler(lora_rx_cb_t cb);
 
-#endif
+/**
+  * 函    数：当前状态短字符串（CLI 显示）
+  */
+const char *LoRa_StateStr(void);
+
+/**
+  * 函    数：最近一次 ATCI 读回的信息（配置失败时看它）
+  */
+const char *LoRa_Info(void);
+
+/**
+  * 函    数：自检：配置帧长度/内容、ATCI 应答提取、JSON 帧拼装（不碰串口）
+  * 返 回 值：0 = 全过；非 0 = 第几项失败
+  */
+int LoRa_SelfTest(void);
+
+#endif /* __LORA_H */

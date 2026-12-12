@@ -25,7 +25,9 @@
 
 #include "board.h"
 #include "flash_param.h"
-#include "modbus_rtu.h"   /* 温湿度真值从这里取（Modbus_Data） */
+#include "modbus_rtu.h"
+#include "sensor.h"      /* 温湿度/光照合并数据源（2026-12-12） */
+#include "adc_sensor.h"  /* PC0 光照 / PC1 烟雾 */   /* 温湿度真值从这里取（Modbus_Data） */
 
 /* ================== 内部参数 ================== */
 #define ML307_LINE_MAX        160U   /* 单行 AT 响应上限，超出丢弃 */
@@ -141,9 +143,9 @@ static void ml307_send_raw(const uint8_t *buf, uint16_t len)
   */
 static uint16_t ml307_build_json(char *out, uint16_t cap)
 {
-  const fp_params_t *p    = FlashParam_Get();
-  const mb_data_t   *mb   = Modbus_Data();
-  uint16_t           dev  = (p != NULL) ? p->device_id : 1U;
+  const fp_params_t   *p  = FlashParam_Get();
+  const sensor_data_t *sd = Sensor_Data();
+  uint16_t             dev = (p != NULL) ? p->device_id : 1U;
   int16_t            tx10 = ML307_FALLBACK_TEMP_X10;
   uint16_t           hx10 = ML307_FALLBACK_HUMI_X10;
   char               tbuf[12];
@@ -156,10 +158,10 @@ static uint16_t ml307_build_json(char *out, uint16_t cap)
 
   /* 有成功帧就用实测值：float 转 x10 整数（四舍五入），JSON 体积保持不变。
      温度可能为负，四舍五入按符号取方向。 */
-  if ((mb != NULL) && (mb->ok_cnt > 0U))
+  if ((sd != NULL) && ((sd->valid_mask & SENSOR_VALID_AIR) != 0U))
   {
-    float tf = mb->temp * 10.0f;
-    float hf = mb->humi * 10.0f;
+    float tf = sd->temp_c * 10.0f;
+    float hf = sd->humi_pct * 10.0f;
 
     tx10 = (int16_t)((tf >= 0.0f) ? (tf + 0.5f) : (tf - 0.5f));
     hx10 = (uint16_t)(hf + 0.5f);
@@ -179,7 +181,7 @@ static uint16_t ml307_build_json(char *out, uint16_t cap)
                "{\"device_id\":%u,\"temp\":%s,\"humi\":%u.%u,\"light\":%u}",
                (unsigned)dev, tbuf,
                (unsigned)(hx10 / 10U), (unsigned)(hx10 % 10U),
-               (unsigned)ML307_LUX_PLACEHOLDER);
+               (unsigned)Adc_Sensor_Lux());
   if ((n <= 0) || (n >= (int)cap))
   {
     return 0U;
