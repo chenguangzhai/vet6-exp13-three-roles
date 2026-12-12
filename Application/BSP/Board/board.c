@@ -24,10 +24,10 @@ typedef struct
 } BoardPort_OUTPUT_t;
 
 static BoardPort_OUTPUT_t s_outport[Board_OUTPUT_CH_NUM] ={
-  {LED1_GPIO_Port, LED1_Pin, 0},       /* LED1 PE13，高电平亮 */
+  {LED1_GPIO_Port, LED1_Pin, 0},       /* LED1 PE13，低电平亮 */
   {LED2_GPIO_Port, LED2_Pin, 0},       /* LED2 PE14 */
   {LED3_GPIO_Port, LED3_Pin, 0},       /* LED3 PE15 */
-  {BEEP_GPIO_Port, BEEP_Pin, 0},       /* BEEP PC9，0 = 响（低电平驱动） */
+  {BEEP_GPIO_Port, BEEP_Pin, 1},       /* BEEP PC9，1 = 响（高电平驱动，例程 02 beep.h） */
   {WD_FEED_GPIO_Port, WD_FEED_Pin, 1}  /* TPL5010 DONE PA8，1 = 喂狗高脉冲 */
 };
 
@@ -38,12 +38,13 @@ typedef struct
   GPIO_PinState Default_level;  /* 空闲电平：按键上拉为高，按下接地为低 */
 } BoardPort_INPUT_t;
 
-/* 按键表：VET6 两键 KEY1=PC3、KEY2=PC13，10k 上拉、按下接地 -> 空闲 SET、按下 RESET。
+/* 按键表：VET6 两键 KEY1=PC3、KEY2=PC13，内部下拉、按下接 VCC -> 空闲 RESET、按下 SET
+   （例程 03 key.c 用 GPIO_Mode_IPD 且 KEYx==1 判按下，与本表一致）。
    纪律：数组下标即键号——第 0 行就是 KEY_1(Key.h 的 0)，依此类推，编号必须 0~1 连续。
    换键位只改对应行的引脚；新增输入一律追加到末尾，不许插进 0~1 中间。 */
 static BoardPort_INPUT_t s_inport[Board_INPUT_CH_NUM] ={
-  {KEY1_GPIO_Port, KEY1_Pin, GPIO_PIN_SET},   /* KEY1 = PC3 */
-  {KEY2_GPIO_Port, KEY2_Pin, GPIO_PIN_SET}    /* KEY2 = PC13 */
+  {KEY1_GPIO_Port, KEY1_Pin, GPIO_PIN_RESET}, /* KEY1 = PC3 */
+  {KEY2_GPIO_Port, KEY2_Pin, GPIO_PIN_RESET}  /* KEY2 = PC13 */
 };
 
 /**

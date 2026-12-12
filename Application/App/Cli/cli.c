@@ -13,6 +13,7 @@
 #include "buzzer.h"          /* 蜂鸣器 */
 #include "lora.h"            /* 收发计数 */
 #include "ml307.h"           /* ML307C(4G)：at 透传与状态查询 */
+#include "pwm_light.h"       /* PA0 调光 PWM */
 
 #define CLI_ECHO        0U    /* 1 = 把收到的字符原样回显（手打命令时看得见输入） */
 #define CLI_ARG_MAX     6U
@@ -35,6 +36,8 @@ static void Cmd_Beep(int argc, char **argv);
 static void Cmd_Led(int argc, char **argv);
 static void Cmd_At(int argc, char **argv);
 static void Cmd_Ml307(int argc, char **argv);
+static void Cmd_Pwm(int argc, char **argv);
+static void Cmd_RfidRead(int argc, char **argv);
 
 /* 加一条命令 = 在表里加一行，分发逻辑不用改 */
 static const cli_cmd_t s_cmds[] =
@@ -48,6 +51,8 @@ static const cli_cmd_t s_cmds[] =
   {"led",  Cmd_Led,  "led <1-3> 翻转对应 LED"},
   {"at",   Cmd_At,   "at <指令> 原样发给 4G 模块，如 at AT+CEREG?"},
   {"ml307", Cmd_Ml307, "查询 4G 状态；ml307 pub 立即发一条上报帧"},
+  {"pwm",  Cmd_Pwm,  "pwm 读亮度；pwm <0-100> 设 PA0 调光占空比"},
+  {"rfidread", Cmd_RfidRead, "rfidread [块0-63] 认证并读一块（默认 1，KEY=FFFFFF）"},
 };
 
 #define CLI_CMD_COUNT  (sizeof(s_cmds) / sizeof(s_cmds[0]))
@@ -231,6 +236,79 @@ static void Cmd_Led(int argc, char **argv)
   }
   Board_GPIO_Toggle((Board_OUTPUT_ch_t)(n - 1));
   printf("[CLI] led%ld toggled\r\n", (long)n);
+}
+
+static void Cmd_RfidRead(int argc, char **argv)
+{
+  static const uint8_t key[6] = {0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU};
+  static uint8_t s_rc_inited;      /* 命令台自带初始化：EN_RFID 只决定是否自动轮询 */
+  uint8_t uid[4] = {0U, 0U, 0U, 0U};
+  uint8_t buf[16];
+  int32_t block = 1;
+  uint32_t i;
+
+  if (argc > 2)
+  {
+    printf("[CLI] usage: rfidread [block 0-63]\r\n");
+    return;
+  }
+  if (argc == 2)
+  {
+    block = cli_to_int(argv[1], 63);
+    if ((block < 0) || (block > 63))
+    {
+      printf("[CLI] usage: rfidread [block 0-63]\r\n");
+      return;
+    }
+  }
+
+  if (s_rc_inited == 0U)
+  {
+    s_rc_inited = RC522_Init();
+    if (s_rc_inited == 0U)
+    {
+      printf("[CLI] rc522 init FAIL (spi/power?)\r\n");
+      return;
+    }
+  }
+
+  if (RC522_ReadCardBlock((uint8_t)block, key, uid, buf) == 0U)
+  {
+    printf("[CLI] rfidread blk%d FAIL (没卡 / 非 M1 卡 / 密钥不是 FFFFFF)\r\n", (int)block);
+    return;
+  }
+
+  printf("[CLI] rfidread blk%d UID=%02X%02X%02X%02X data=",
+         (int)block, uid[0], uid[1], uid[2], uid[3]);
+  for (i = 0U; i < 16U; i++)
+  {
+    printf("%02X ", buf[i]);
+  }
+  printf("\r\n");
+}
+
+static void Cmd_Pwm(int argc, char **argv)
+{
+  int32_t v;
+
+  if (argc == 1)
+  {
+    printf("[CLI] pwm=%u%% (PA0/TIM2_CH1 1kHz)\r\n", (unsigned)PwmLight_Get());
+    return;
+  }
+  if (argc != 2)
+  {
+    printf("[CLI] usage: pwm <0-100>\r\n");
+    return;
+  }
+
+  v = cli_to_int(argv[1], 100);
+  if ((v < 0) || (v > 100))
+  {
+    printf("[CLI] usage: pwm <0-100>\r\n");
+    return;
+  }
+  printf("[CLI] pwm=%u%%\r\n", (unsigned)PwmLight_Set((uint8_t)v));
 }
 
 /**

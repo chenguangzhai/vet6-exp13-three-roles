@@ -10,6 +10,7 @@
   *
  * VET6(LQFP144) 三路：PC0=ADC1_IN10(光照)、PC1=ADC1_IN11(烟雾)、PC2=ADC1_IN12(ADC 按键)。
  * 通道顺序与 CubeMX 的 Rank 一致：Rank1=CH10(PC0)、Rank2=CH11(PC1)、Rank3=CH12(PC2)。
+ * PC2 这一路同时是 ADC 矩阵按键：Adc_Knob_KeyScan() 按电压区间分出键 1~4。
  */
 #ifndef __ADC_KNOB_H
 #define __ADC_KNOB_H
@@ -52,5 +53,19 @@ uint16_t Adc_Knob_Raw(uint8_t idx);
   * 返 回 值：0~3300 mV；idx 越界返回 0
   */
 uint16_t Adc_Knob_MilliVolt(uint8_t idx);
+
+/**
+  * 函    数：扫描 PC2 上的 ADC 矩阵按键
+  * 参    数：无
+  * 返 回 值：0 = 无键，1~4 = 对应档位（与例程 05 的电压区间一一对应）
+  * 注    意：非阻塞：内部用毫秒时间戳做 50ms 复采样消抖，必须在 Adc_Knob_Task()
+  *           周期调用（20ms 一拍）后由本函数取结果。
+  *           档位区间与参考例程 05_实验5-PWM可调灯与ADC按键控制/.../HARDWARE/
+  *           ADC_KEY/adc_key.c 一一对应（完整路径与行号见 Adc_Knob.c 的宏定义处）：
+  *             1 → 0.40~0.70 V   2 → 0.80~1.10 V
+  *             3 → 1.15~1.35 V   4 → 1.36~1.90 V
+  *           返回的是「电平」：按住不放会持续返回同一档位，松手立刻回 0。
+  */
+uint8_t Adc_Knob_KeyScan(void);
 
 #endif

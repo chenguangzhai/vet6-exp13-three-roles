@@ -169,13 +169,13 @@ static void mb_apply(uint8_t which, const uint16_t *regs, mb_data_t *out)
 {
     if (which == 0U)
     {
-        /* 已知限制：按无符号除，负温度会算成 6500+ ℃。
-           室内赛题不涉及零下；要支持就先把 regs 转 int16_t 再除。 */
+        /* 温度按 int16 符号扩展（例程 sensor.c:233-235 同样处理），
+           否则 0℃ 以下会被当成 6000+ 的大数。湿度保持无符号。 */
 #if MB_SWAP_TH
         out->humi = (float)regs[0] / 10.0f;
-        out->temp = (float)regs[1] / 10.0f;
+        out->temp = (float)((int16_t)regs[1]) / 10.0f;
 #else
-        out->temp = (float)regs[0] / 10.0f;
+        out->temp = (float)((int16_t)regs[0]) / 10.0f;
         out->humi = (float)regs[1] / 10.0f;
 #endif
     }

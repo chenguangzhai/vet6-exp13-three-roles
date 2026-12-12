@@ -7,8 +7,8 @@
  *   PB1 = ZIGBEE/LORA_EN：LoRa(255mesh) / ZigBee(E18)
  *   PB2 = 4G/NB_EN      ：4G(EC600M) / NB-IoT
  *
- * 原理图只给了网络名，没有给 EN 的有效电平真值表；下面按“高=后一个模块”
- * 的常见接法实现，第一次上板必须用万用表/实测确认，不对就改 Board_ModuleSelect。
+ * 有效电平取自官方例程（不是猜的）：PB0 1=BLE、PB1 1=ZigBee、PB2 1=NB；
+ * 复位脚常态低、拉高脉宽再拉低（WiFi 200ms / BLE 500ms / ZigBee 20ms / 4G 50ms）。
  */
 #ifndef BOARD_MODULE_H
 #define BOARD_MODULE_H
@@ -32,10 +32,10 @@ typedef enum
 /* 只改选择脚，不复位。 */
 void Board_ModuleSelect(BoardModule_t module);
 
-/* 拉低对应 RESET 脚 10ms 再拉高；PE11(4G_RST) 用 main.h 里手写的 RST_4G。 */
+/* 拉高对应 RESET 脚一段脉宽再拉低；PE11(4G_RST) 用 main.h 里手写的 RST_4G。 */
 void Board_ModuleReset(BoardModule_t module);
 
-/* 把三组选择脚都恢复到安全默认：WiFi / LoRa / 4G，全部复位脚为高。 */
+/* 把三组选择脚都恢复到安全默认：WiFi / LoRa / 4G，全部复位脚为低（不复位）。 */
 void Board_ModuleSafeDefault(void);
 
 #ifdef __cplusplus

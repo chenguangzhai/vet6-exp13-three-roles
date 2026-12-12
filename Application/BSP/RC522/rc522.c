@@ -554,6 +554,169 @@ uint8_t RC522_ReadUid(uint8_t uid[4], uint16_t *tag_type)
   return 1U;
 }
 
+/* ---------------- 认证 / 读块 / 写块 ----------------
+   对齐例程：14-RFID读取实验/RC522/HARDWARE/rc522.c
+     PcdAuthState 966-1002 行、PcdWrite 1004-1045 行、PcdRead 1047-1077 行
+   这三段是纯 ISO14443A 协议，与引脚无关，原样搬过来，只把状态值换成本文件的
+   RC522_OK / RC522_ERR、缓冲长度换成本文件的宏。
+   例程 RC522_Read() 的调用顺序：寻卡 -> 防冲突 -> 选卡 -> 认证 -> 读块。
+   ⚠ 本文件的 RC522_ReadUid() 在选卡后立刻 PcdHalt()，卡片会回到 HALT 态，
+     所以「RC522_ReadUid() 之后直接 RC522_AuthSector()」必然失败，
+     必须重新走一遍 寻卡 -> 防冲突 -> 选卡（详见 rc522.h 三个接口的注释）。 */
+
+/**
+  * 函    数：验证 M1 卡指定块的 KEY A 密码（对齐例程 rc522.c:966-1002）
+  * 参    数：block 块地址；key 6 字节密钥；uid 卡片 UID（认证帧只用前 4 字节）
+  * 返 回 值：RC522_OK / RC522_ERR
+  */
+uint8_t RC522_AuthSector(uint8_t block, const uint8_t key[6], const uint8_t uid[4])
+{
+  uint8_t frame[12];
+  uint8_t i;
+  uint8_t status;
+  uint32_t bits = 0U;
+
+  frame[0] = RC522_PICC_AUTH_A;      /* 0x60 = 验证 KEY A */
+  frame[1] = block;
+
+  for (i = 0U; i < 6U; i++)
+  {
+    frame[2U + i] = key[i];
+  }
+
+  /* 认证帧的卡号部分实际只有 4 字节。例程源码往 buf[8..13] 拷了 6 字节，
+     但送缓冲长度是 12，末尾 2 字节根本没写进 FIFO 发出去（而且它从 SN[4]
+     越界读）。这里只拷 4 字节，和真正发上总线的帧完全一致。 */
+  for (i = 0U; i < 4U; i++)
+  {
+    frame[8U + i] = uid[i];
+  }
+
+  status = PcdComMF522(RC522_CMD_AUTHENT, frame, 12U, frame, &bits);
+
+  /* 例程判定：收发成功 且 Status2Reg 的 bit3（MFCrypto1On）置位，才算认证通过 */
+  if ((status != RC522_OK) || ((ReadRawRC(RC522_REG_STATUS2) & 0x08U) == 0U))
+  {
+    return RC522_ERR;
+  }
+
+  return RC522_OK;
+}
+
+/**
+  * 函    数：读 M1 卡一块 16 字节（对齐例程 rc522.c:1047-1077）
+  * 参    数：block 块地址；buf 输出 16 字节
+  * 返 回 值：RC522_OK / RC522_ERR
+  */
+uint8_t RC522_ReadBlock(uint8_t block, uint8_t buf[16])
+{
+  uint8_t frame[RC522_FIFO_LEN];
+  uint8_t status;
+  uint32_t bits = 0U;
+
+  frame[0] = RC522_PICC_READ;        /* 0x30 = 读块 */
+  frame[1] = block;
+  CalulateCRC(frame, 2U, &frame[2]);
+
+  status = PcdComMF522(RC522_CMD_TRANSCEIVE, frame, 4U, frame, &bits);
+
+  /* 例程的成功条件：返回 0x90 bit = 144 bit = 16 字节数据 + 2 字节 CRC。
+     例程不校验 CRC 内容，这里也不校验，保持行为一致。 */
+  if ((status != RC522_OK) || (bits != 0x90U))
+  {
+    return RC522_ERR;
+  }
+
+  memcpy(buf, frame, 16U);
+
+  return RC522_OK;
+}
+
+/**
+  * 函    数：写 M1 卡一块 16 字节（对齐例程 rc522.c:1004-1045）
+  * 参    数：block 块地址；buf 要写的 16 字节
+  * 返 回 值：RC522_OK / RC522_ERR
+  */
+uint8_t RC522_WriteBlock(uint8_t block, const uint8_t buf[16])
+{
+  uint8_t frame[18];                 /* 16 字节数据 + 2 字节 CRC（例程 MAXRLEN = 18） */
+  uint8_t status;
+  uint32_t bits = 0U;
+
+  frame[0] = RC522_PICC_WRITE;       /* 0xA0 = 写块 */
+  frame[1] = block;
+  CalulateCRC(frame, 2U, &frame[2]);
+
+  /* 第一步：发写命令，卡用 4 bit 应答 ACK（低 4 位 = 0x0A） */
+  status = PcdComMF522(RC522_CMD_TRANSCEIVE, frame, 4U, frame, &bits);
+
+  if ((status != RC522_OK) || (bits != 4U) || ((frame[0] & 0x0FU) != 0x0AU))
+  {
+    return RC522_ERR;
+  }
+
+  /* 第二步：发 16 字节数据 + CRC，卡再回一次 4 bit ACK */
+  memcpy(frame, buf, 16U);
+  CalulateCRC(frame, 16U, &frame[16]);
+
+  status = PcdComMF522(RC522_CMD_TRANSCEIVE, frame, 18U, frame, &bits);
+
+  if ((status != RC522_OK) || (bits != 4U) || ((frame[0] & 0x0FU) != 0x0AU))
+  {
+    return RC522_ERR;
+  }
+
+  return RC522_OK;
+}
+
+/**
+  * 函    数：一枪到底：寻卡 -> 防冲突 -> 选卡 -> 认证 -> 读块 -> 休眠
+  * 参    数：block 块地址；key 6 字节密钥；uid 输出卡号(可为 0)；buf 输出 16 字节(可为 0)
+  * 返 回 值：1 = 成功读到；0 = 没卡 / 认证失败 / 读失败
+  * 说    明：例程 14 的 RC522_Read() 就是这个顺序（rc522.c:1140 起）。
+  *           RC522_ReadUid() 选卡后会 PcdHalt，所以想读块不能再走它，
+  *           必须用这个函数重新从寻卡开始，否则认证一定失败。
+  */
+uint8_t RC522_ReadCardBlock(uint8_t block, const uint8_t key[6],
+                            uint8_t uid[4], uint8_t buf[16])
+{
+  uint8_t type[2];
+  uint8_t local_uid[4];
+  uint8_t local_buf[16];
+  uint8_t *p_uid = (uid != 0) ? uid : local_uid;
+  uint8_t *p_buf = (buf != 0) ? buf : local_buf;
+
+  if (PcdRequest(RC522_PICC_REQALL, type) != RC522_OK)
+  {
+    return 0U;      /* 天线区没卡：常态 */
+  }
+
+  if (PcdAnticoll(p_uid) != RC522_OK)
+  {
+    return 0U;
+  }
+
+  if (PcdSelect(p_uid) != RC522_OK)
+  {
+    return 0U;
+  }
+
+  if (RC522_AuthSector(block, key, p_uid) != RC522_OK)
+  {
+    PcdHalt();
+    return 0U;
+  }
+
+  if (RC522_ReadBlock(block, p_buf) != RC522_OK)
+  {
+    PcdHalt();
+    return 0U;
+  }
+
+  PcdHalt();
+  return 1U;
+}
+
 /* ---------------- 最近一次读到的卡（外面只读，不碰芯片） ----------------
    放文件级是为了让 CLI 能查询：`rfid` 命令以前直接操作芯片，会和 RC522_Task
    抢同一颗卡片（读走就 HALT，Task 下一轮误判"卡被拿走"），现在改成只读这里。 */

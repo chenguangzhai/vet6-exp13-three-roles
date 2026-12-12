@@ -83,6 +83,9 @@
 /* ==================== 卡片命令字 ==================== */
 #define RC522_PICC_REQIDL       0x26   /* 寻天线区内未休眠的卡 */
 #define RC522_PICC_REQALL       0x52   /* 寻天线区内所有卡；也能唤醒 HALT 态的卡 */
+#define RC522_PICC_AUTH_A       0x60   /* 验证 KEY A（例程 PcdAuthState 的 0x60 模式） */
+#define RC522_PICC_READ         0x30   /* 读块（例程 PcdRead 的命令字） */
+#define RC522_PICC_WRITE        0xA0   /* 写块（例程 PcdWrite 的命令字） */
 
 /* ==================== 返回状态 ==================== */
 #define RC522_OK                0
@@ -124,6 +127,50 @@ uint8_t RC522_ReadVersion(void);
 uint8_t RC522_ReadUid(uint8_t uid[4], uint16_t *tag_type);
 
 /**
+  * 函    数：验证 M1 卡指定块的 KEY A 密码
+  * 参    数：block 块地址 0~63（M1 每扇区 4 块，绝对块号 0~63）
+  *           key   6 字节密钥；出厂白卡都是 6 个 0xFF（例程的 KEY_A）
+  *           uid   卡片 UID，取前 4 字节即可（M1 认证帧里的卡号就是 4 字节，
+  *                 直接把 RC522_ReadUid 的 uid[4] 传进来；传 6 字节数组也行）
+  * 返 回 值：0 = 验证成功；非 0 = 失败（RC522_ERR）
+  * 注    意：对齐例程 …/RC522/HARDWARE/rc522.c:966-1002 的 PcdAuthState。
+  *           发 0x60 + 块号 + 6 字节密钥 + 4 字节 UID 共 12 字节给 PCD_AUTHENT，
+  *           收发成功后还要看 Status2Reg(0x08) 的 bit3（MFCrypto1On）是否置位，
+  *           与例程的判定方式完全一致。
+  *           ⚠ 调用前卡片必须处于「已选卡（ACTIVE）」状态，也就是必须在
+  *           寻卡 -> 防冲突 -> 选卡 之后紧接着调。本文件的 RC522_ReadUid
+  *           返回前已经 PcdHalt()，卡片回到 HALT 态，直接接着调本函数必然失败。
+  */
+uint8_t RC522_AuthSector(uint8_t block, const uint8_t key[6], const uint8_t uid[4]);
+
+/**
+  * 函    数：读 M1 卡一块（16 字节）
+  * 参    数：block 块地址 0~63
+  *           buf   输出，16 字节数据
+  * 返 回 值：0 = 成功；非 0 = 失败（RC522_ERR）
+  * 注    意：对齐例程 …/RC522/HARDWARE/rc522.c:1047-1077 的 PcdRead。
+  *           发 0x30 + 块号 + 2 字节 CRC；例程用「返回位数 == 0x90」判成功
+  *           （0x90 = 144 bit = 16 字节数据 + 2 字节 CRC），这里照抄，
+  *           CRC 内容本身不校验（例程也没校验）。
+  *           ⚠ 读之前必须先通过 RC522_AuthSector 认证，否则卡不回数据。
+  */
+uint8_t RC522_ReadBlock(uint8_t block, uint8_t buf[16]);
+
+/**
+  * 函    数：写 M1 卡一块（16 字节，覆盖写）
+  * 参    数：block 块地址 0~63
+  *           buf   要写的 16 字节数据
+  * 返 回 值：0 = 成功；非 0 = 失败（RC522_ERR）
+  * 注    意：对齐例程 …/RC522/HARDWARE/rc522.c:1004-1045 的 PcdWrite，
+  *           分两步：先发 0xA0 + 块号 + CRC，卡回 4 bit 应答（低 4 位 = 0x0A 为 ACK）；
+  *           再发 16 字节数据 + CRC，卡再回一次 4 bit ACK。两步都成功才算成功。
+  *           ⚠ 块 0 是厂商区不可写；块 3/7/11…（每扇区最后一块）是控制块，
+  *           写错会锁死整个扇区。只写数据块（每扇区的 1、2 块）。
+  *           ⚠ 同 RC522_AuthSector：调用前卡片必须已选卡并通过认证。
+  */
+uint8_t RC522_WriteBlock(uint8_t block, const uint8_t buf[16]);
+
+/**
   * 函    数：查询最近一次读到的卡（不访问芯片）
   * 参    数：uid 输出 4 字节卡号，可传 NULL；tag_type 输出类型，可传 NULL
   * 返 回 值：1 = 卡仍在场；0 = 当前没有卡
@@ -132,6 +179,14 @@ uint8_t RC522_ReadUid(uint8_t uid[4], uint16_t *tag_type);
   *           "卡被拿走"），所以改成只读这份由 Task 维护的缓存。
   */
 uint8_t RC522_GetLastCard(uint8_t uid[4], uint16_t *tag_type);
+
+/**
+  * 函    数：寻卡->防冲突->选卡->认证->读块->休眠，一枪到底（对齐例程 14 的 RC522_Read）
+  * 参    数：block 块地址；key 6 字节 KEY A；uid/buf 输出，可传 0
+  * 返 回 值：1 = 读到；0 = 没卡/认证失败/读失败
+  */
+uint8_t RC522_ReadCardBlock(uint8_t block, const uint8_t key[6],
+                            uint8_t uid[4], uint8_t buf[16]);
 
 /**
   * 函    数：主循环轮询任务

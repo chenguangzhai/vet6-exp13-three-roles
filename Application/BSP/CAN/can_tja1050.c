@@ -23,8 +23,14 @@ int CAN_Init(void)
     /* CAN1 重映射 3：PD0=RX / PD1=TX。 */
     AFIO->MAPR = (AFIO->MAPR & ~AFIO_MAPR_CAN_REMAP) | AFIO_MAPR_CAN_REMAP_REMAP3;
 
-    /* PD0 上拉输入，PD1 复用推挽 50MHz。 */
-    GPIOD->CRL = (GPIOD->CRL & ~(0xFFu << 0)) | 0x8Bu;
+    /* PD0 上拉输入，PD1 复用推挽 50MHz。
+     * CRL 低 4bit = PD0 配置，次 4bit = PD1 配置：
+     *   0x8 = 输入（上下拉由 ODR 决定，故下面置 ODR0=1 选上拉）
+     *   0xB = 复用推挽输出 50MHz
+     * CAN1 重映射 3 时 PD0=CAN_RX（输入）、PD1=CAN_TX（输出），
+     * 原代码写 0x8B 把 PD0 配成输出、PD1 配成输入，方向是反的。 */
+    GPIOD->CRL = (GPIOD->CRL & ~(0xFFu << 0)) | 0xB8u;
+    GPIOD->BSRR = GPIO_PIN_0; /* PD0 输入上拉（ODR0 = 1） */
 
     CAN1->MCR |= CAN_MCR_INRQ;
     timeout = 0;

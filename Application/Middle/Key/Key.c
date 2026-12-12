@@ -14,13 +14,13 @@ uint8_t Key_Flag[KEY_COUNT];
 
 uint8_t Key_GetState(uint8_t n)
 {
-  /* 五个键统一低有效：空闲高(SET)、按下低(RESET)。引脚位置由 board 表决定，
-     原代码里 KEY_3/KEY_4 按高有效读是旧板遗留，赛板全部改低有效，一并删掉。 */
+  /* 高有效：空闲低(RESET)、按下高(SET)。对齐例程 03 key.c：按键内部下拉，
+     按下接 VCC 读到 1。引脚位置由 board 表决定。 */
   if(n >= KEY_COUNT)
   {
     return KEY_UNPRESSED;
   }
-  if(Board_GPIO_ReadPin((Board_INPUT_ch_t)n) == GPIO_PIN_RESET)
+  if(Board_GPIO_ReadPin((Board_INPUT_ch_t)n) == GPIO_PIN_SET)
   {
     return KEY_PRESSED;
   }

@@ -45,11 +45,48 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/App/Cli/cli.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Adc_Knob/Adc_Knob.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Board/board.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Board/board_module.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Pwm/pwm_light.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Buzzer/buzzer.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/CAN/can_tja1050.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Ethernet_W5500/w5500.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/FlashParam/flash_param.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Flash_W25Q16/w25q16.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/I2C2/i2c2_bus.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/LCD/lcd_ili9341.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RC522/rc522.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RTC/rx8010.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/UART/uart_app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Key/Key.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/LoRa/lora.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/ML307/ml307.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Modbus/modbus_rtu.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/App/Cli
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Adc_Knob
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Board
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Pwm
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Buzzer
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/CAN
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Ethernet_W5500
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/FlashParam
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Flash_W25Q16
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/I2C2
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/LCD
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RC522
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RTC
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/UART
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Key
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/LoRa
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/ML307
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/Middle/Modbus
 )
 
 # Add project symbols (macros)

@@ -63,7 +63,20 @@ uint8_t RX8010_Read(RX8010_Time *t)
     t->second  = bcd2bin(b[0] & 0x7Fu);
     t->minute  = bcd2bin(b[1] & 0x7Fu);
     t->hour    = bcd2bin(b[2] & 0x3Fu);
-    t->weekday = (uint8_t)(b[3] & 0x07u);
+    /* 0x13 是 one-hot 位图：bit0=周日 … bit6=周六（例程 RX8010SJ.c:258-270 逐位扫）。
+       以前写成 b[3]&0x07 当二进制数，周三之后全错。 */
+    t->weekday = 0xFFu;
+    {
+        uint8_t i;
+        for (i = 0u; i < 7u; i++)
+        {
+            if ((b[3] & (uint8_t)(1u << i)) != 0u)
+            {
+                t->weekday = i;
+                break;
+            }
+        }
+    }
     t->day     = bcd2bin(b[4] & 0x3Fu);
     t->month   = bcd2bin(b[5] & 0x1Fu);
     t->year    = bcd2bin(b[6]);

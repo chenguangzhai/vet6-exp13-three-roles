@@ -50,7 +50,7 @@
    UART5(PC12/PD2)，再把这里改回 1、同时改 LORA_UART_CH，main.c 不用动。 */
 #define LORA_ENABLE        0
 
-/* 挂哪个串口。UART_LORA = USART3(PD8/PD9)，9600 */
+/* 挂哪个串口。UART_LORA = USART3(PD8/PD9)，115200（例程 10 与引脚表一致） */
 #define LORA_UART_CH       UART_LORA
 
 #define LORA_REPORT_MS     2000U    /* 上报周期；2.4k 空速下 2s 很宽松 */
