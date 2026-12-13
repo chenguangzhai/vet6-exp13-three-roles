@@ -41,6 +41,38 @@ typedef enum
     RL_MOD_NB
 } rl_mod_t;
 
+/* ==================== 编译期配置（改这里就能换模块，不用碰逻辑） ==================== */
+
+/*
+ * 每个槽位开机归谁。取值只能是本槽位的模块：
+ *   RL_SLOT_WIFI_BLE     → RL_MOD_WIFI / RL_MOD_BLE / RL_MOD_NONE
+ *   RL_SLOT_LORA_ZIGBEE  → RL_MOD_LORA / RL_MOD_ZIGBEE / RL_MOD_NONE
+ *   RL_SLOT_4G_NB        → RL_MOD_4G / RL_MOD_NB / RL_MOD_NONE
+ * 填 RL_MOD_NONE 表示"这条串口不归任何模块"：选通脚停在硬件默认位，谁也不收发。
+ *   注意：4G/LoRa 槽填 NONE 会让既有角色的上报停（role.c 用 RadioLink_Active() 门控）。
+ * 填成别的槽位的模块会被忽略（开机打印一行、link 状态里标 cfg broken），退回硬件默认。
+ */
+#ifndef RL_CFG_WIFI_BLE_SLOT
+#define RL_CFG_WIFI_BLE_SLOT        RL_MOD_NONE     /* USART2：默认空着 */
+#endif
+#ifndef RL_CFG_LORA_ZIGBEE_SLOT
+#define RL_CFG_LORA_ZIGBEE_SLOT     RL_MOD_LORA     /* USART3：默认 LoRa */
+#endif
+#ifndef RL_CFG_4G_NB_SLOT
+#define RL_CFG_4G_NB_SLOT           RL_MOD_4G       /* UART4 ：默认 4G */
+#endif
+
+/* 复位脉冲宽度（ms），照官方例程填；某模块上电起不来先加大它 */
+#define RL_CFG_RST_WIFI_MS          200U
+#define RL_CFG_RST_BLE_MS           500U
+#define RL_CFG_RST_LORA_MS          50U
+#define RL_CFG_RST_ZIGBEE_MS        20U
+#define RL_CFG_RST_4G_MS            50U
+#define RL_CFG_RST_NB_MS            50U
+
+/* 复位释放后到启动状态机的稳定时间（ms）；AT 状态反复失败就加大它 */
+#define RL_CFG_SETTLE_MS            50U
+
 /* 驱动接口：新模块各实现一份，RadioLink 只按这个调用 */
 typedef struct
 {

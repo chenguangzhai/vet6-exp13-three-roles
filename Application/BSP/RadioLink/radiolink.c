@@ -26,7 +26,7 @@
 #include "zigbee.h"
 #include "bc260y.h"
 
-#define RL_SETTLE_MS   50U    /* 复位释放后给模块的起振时间 */
+#define RL_SETTLE_MS   RL_CFG_SETTLE_MS   /* 复位释放后给模块的起振时间（radiolink.h 可配） */
 
 /* ==================== LoRa / 4G 适配层 ==================== */
 
@@ -142,12 +142,12 @@ typedef struct
 
 static const rl_desc_t s_desc[] =
 {
-  { RL_MOD_WIFI,   RL_SLOT_WIFI_BLE,    BOARD_MODULE_WIFI,   WIFI_RST_GPIO_Port,   WIFI_RST_Pin,   200U, UART_WIFI, &RlDrv_Wifi },
-  { RL_MOD_BLE,    RL_SLOT_WIFI_BLE,    BOARD_MODULE_BLE,    BLE_RST_GPIO_Port,    BLE_RST_Pin,    500U, UART_WIFI, &RlDrv_Ble  },
-  { RL_MOD_LORA,   RL_SLOT_LORA_ZIGBEE, BOARD_MODULE_LORA,   LORA_RST_GPIO_Port,   LORA_RST_Pin,    50U, UART_LORA, &s_drv_lora },
-  { RL_MOD_ZIGBEE, RL_SLOT_LORA_ZIGBEE, BOARD_MODULE_ZIGBEE, ZIGBEE_RST_GPIO_Port, ZIGBEE_RST_Pin,  20U, UART_LORA, &RlDrv_Zigbee },
-  { RL_MOD_4G,     RL_SLOT_4G_NB,       BOARD_MODULE_4G,     RST_4G_GPIO_Port,     RST_4G_Pin,      50U, UART_4G,   &s_drv_cell },
-  { RL_MOD_NB,     RL_SLOT_4G_NB,       BOARD_MODULE_NB,     NB_RST_GPIO_Port,     NB_RST_Pin,      50U, UART_4G,   &RlDrv_Nb   },
+  { RL_MOD_WIFI,   RL_SLOT_WIFI_BLE,    BOARD_MODULE_WIFI,   WIFI_RST_GPIO_Port,   WIFI_RST_Pin,   (uint16_t)RL_CFG_RST_WIFI_MS,   UART_WIFI, &RlDrv_Wifi },
+  { RL_MOD_BLE,    RL_SLOT_WIFI_BLE,    BOARD_MODULE_BLE,    BLE_RST_GPIO_Port,    BLE_RST_Pin,    (uint16_t)RL_CFG_RST_BLE_MS,    UART_WIFI, &RlDrv_Ble  },
+  { RL_MOD_LORA,   RL_SLOT_LORA_ZIGBEE, BOARD_MODULE_LORA,   LORA_RST_GPIO_Port,   LORA_RST_Pin,   (uint16_t)RL_CFG_RST_LORA_MS,   UART_LORA, &s_drv_lora },
+  { RL_MOD_ZIGBEE, RL_SLOT_LORA_ZIGBEE, BOARD_MODULE_ZIGBEE, ZIGBEE_RST_GPIO_Port, ZIGBEE_RST_Pin, (uint16_t)RL_CFG_RST_ZIGBEE_MS, UART_LORA, &RlDrv_Zigbee },
+  { RL_MOD_4G,     RL_SLOT_4G_NB,       BOARD_MODULE_4G,     RST_4G_GPIO_Port,     RST_4G_Pin,     (uint16_t)RL_CFG_RST_4G_MS,     UART_4G,   &s_drv_cell },
+  { RL_MOD_NB,     RL_SLOT_4G_NB,       BOARD_MODULE_NB,     NB_RST_GPIO_Port,     NB_RST_Pin,     (uint16_t)RL_CFG_RST_NB_MS,     UART_4G,   &RlDrv_Nb   },
 };
 
 #define RL_DESC_COUNT  (sizeof(s_desc) / sizeof(s_desc[0]))
@@ -158,6 +158,20 @@ static rl_mod_t s_owner[RL_SLOT_NUM];
 static rl_mod_t s_pending;     /* 正在切换到的模块，RL_MOD_NONE = 没在切 */
 static uint8_t  s_phase;       /* 0 空闲 / 1 复位脉宽中 / 2 等稳定 */
 static uint32_t s_t_sw;
+
+/* 编译期配置（radiolink.h 的 RL_CFG_*_SLOT）：每个槽位开机归谁 */
+static const rl_mod_t s_cfg[RL_SLOT_NUM] =
+{
+  RL_CFG_WIFI_BLE_SLOT,
+  RL_CFG_LORA_ZIGBEE_SLOT,
+  RL_CFG_4G_NB_SLOT
+};
+
+/* 配置与硬件默认选通不符、还需补切的槽位（RL_MOD_NONE = 不用切） */
+static rl_mod_t s_boot[RL_SLOT_NUM];
+
+/* 宏填了别槽位的模块时置 1：开机打印一行，link 状态里也标出来 */
+static uint8_t s_cfg_bad;
 
 /* ==================== 内部工具 ==================== */
 
@@ -178,19 +192,66 @@ static const rl_desc_t *desc_find(rl_mod_t mod)
   return NULL;
 }
 
+/**
+  * 函    数：某槽位在 Board_ModuleSafeDefault() 之后被硬件默认选中的模块
+  */
+static rl_mod_t slot_hw_default(rl_slot_t slot)
+{
+  switch (slot)
+  {
+  case RL_SLOT_WIFI_BLE:
+    return RL_MOD_WIFI;                                     /* PB0 = 0 */
+  case RL_SLOT_LORA_ZIGBEE:
+    return RL_MOD_LORA;                                     /* PB1 = 0 */
+  case RL_SLOT_4G_NB:
+  default:
+    return RL_MOD_4G;                                       /* PB2 = 0 */
+  }
+}
+
 /* ==================== 对外接口 ==================== */
 
 bool RadioLink_Init(void)
 {
-  s_owner[RL_SLOT_WIFI_BLE]    = RL_MOD_NONE;
-  s_owner[RL_SLOT_LORA_ZIGBEE] = RL_MOD_LORA;   /* 硬件默认 PB1=0 */
-  s_owner[RL_SLOT_4G_NB]       = RL_MOD_4G;     /* 硬件默认 PB2=0 */
+  uint8_t i;
+
+  s_cfg_bad = 0U;
+
+  for (i = 0U; i < RL_SLOT_NUM; i++)
+  {
+    const rl_desc_t *d = desc_find(s_cfg[i]);
+
+    /* 宏只能填本槽位的模块；填错就退回硬件默认，不让一个笔误把两路串口搅在一起 */
+    if ((d != NULL) && (d->slot != (rl_slot_t)i))
+    {
+      printf("[LINK] cfg slot%u = %s (belongs to another slot), fallback\r\n",
+             (unsigned)i, RadioLink_ModName(s_cfg[i]));
+      s_cfg_bad = 1U;
+      s_owner[i] = slot_hw_default((rl_slot_t)i);
+    }
+    else
+    {
+      s_owner[i] = s_cfg[i];
+    }
+    s_boot[i] = RL_MOD_NONE;
+  }
 
   s_pending = RL_MOD_NONE;
   s_phase = 0U;
 
   /* 复位脚全低、选通回默认，保证开机态确定（不清的话复位脚可能是浮空高） */
   Board_ModuleSafeDefault();
+
+  /* 硬件默认选通是 WiFi(PB0=0) / LoRa(PB1=0) / 4G(PB2=0)。
+     配置值与之不符的槽位记一笔，由 Task 按序补切（一次只推进一路）。 */
+  for (i = 0U; i < RL_SLOT_NUM; i++)
+  {
+    if ((s_owner[i] != RL_MOD_NONE) && (s_owner[i] != slot_hw_default((rl_slot_t)i)))
+    {
+      s_boot[i] = s_owner[i];
+    }
+  }
+
   return true;
 }
 
@@ -227,6 +288,25 @@ void RadioLink_Task(void)
 {
   const rl_desc_t *d;
   uint8_t i;
+
+  /* 编译期配置与硬件默认选通不符的槽位，按序补切（一次只推进一路，不抢切换时序） */
+  if (s_phase == 0U)
+  {
+    for (i = 0U; i < RL_SLOT_NUM; i++)
+    {
+      if (s_boot[i] != RL_MOD_NONE)
+      {
+        rl_mod_t m = s_boot[i];
+
+        s_boot[i] = RL_MOD_NONE;
+        if (RadioLink_Select(m) == false)
+        {
+          s_boot[i] = m;                    /* 没被受理就留到下一圈 */
+        }
+        break;
+      }
+    }
+  }
 
   if (s_phase == 1U)
   {
@@ -412,6 +492,12 @@ void RadioLink_Status(void)
   const rl_desc_t *d;
   uint8_t i;
 
+  printf("[LINK] cfg: usart2=%s usart3=%s uart4=%s%s\r\n",
+         RadioLink_ModName(RL_CFG_WIFI_BLE_SLOT),
+         RadioLink_ModName(RL_CFG_LORA_ZIGBEE_SLOT),
+         RadioLink_ModName(RL_CFG_4G_NB_SLOT),
+         (s_cfg_bad != 0U) ? "  <cfg broken, fallback applied>" : "");
+
   for (i = 0U; i < RL_SLOT_NUM; i++)
   {
     rl_mod_t m = s_owner[i];
@@ -434,6 +520,17 @@ void RadioLink_Status(void)
     printf("[LINK] switching to %s (phase %u)\r\n",
            RadioLink_ModName(s_pending), (unsigned)s_phase);
   }
+  else
+  {
+    for (i = 0U; i < RL_SLOT_NUM; i++)
+    {
+      if (s_boot[i] != RL_MOD_NONE)
+      {
+        printf("[LINK] boot switch queued: %s (slot %u)\r\n",
+               RadioLink_ModName(s_boot[i]), (unsigned)i);
+      }
+    }
+  }
 }
 
 int RadioLink_SelfTest(void)
@@ -454,6 +551,18 @@ int RadioLink_SelfTest(void)
         (m != s_desc[i].mod))
     {
       printf("[LINK] parse broken for %s\r\n", RadioLink_ModName(s_desc[i].mod));
+      r = -1;
+    }
+  }
+
+  /* 编译期配置必须落在自己的槽位上（填错时 Init 会退回硬件默认，这里提前报出来） */
+  for (i = 0U; i < RL_SLOT_NUM; i++)
+  {
+    const rl_desc_t *d = desc_find(s_cfg[i]);
+
+    if ((d != NULL) && (d->slot != (rl_slot_t)i))
+    {
+      printf("[LINK] cfg slot%u = %s (wrong slot)\r\n", (unsigned)i, RadioLink_ModName(s_cfg[i]));
       r = -1;
     }
   }
