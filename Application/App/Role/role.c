@@ -34,6 +34,7 @@
 #include "modbus_rtu.h"
 #include "lora.h"
 #include "cell.h"
+#include "radiolink.h"              /* 槽位 owner：USART3/UART4 被别的模块抢走时要停手 */
 #include "json_util.h"
 #include "pwm_light.h"              /* 网关 led 控制的是 PA0 可调灯（TIM2_CH1） */
 #include <stdlib.h>                 /* strtol：下行亮度百分比 */
@@ -93,7 +94,7 @@ static void node1_report(void)
         return;
     }
 
-    if (!LoRa_Ready())
+    if (!RadioLink_Active(RL_MOD_LORA) || !LoRa_Ready())
     {
         /* LoRa 还没配置完：只打印，等下一轮。别在这里阻塞等模块，主循环不能停 */
         printf("[ROLE] NODE1 lora %s, drop: %s\r\n", LoRa_StateStr(), s_node1_json);
@@ -148,7 +149,12 @@ void Role_Task(void)
     Adc_Sensor_Task();          /* 20ms 采样 → lux / ppm */
     Modbus_Poll();              /* RS485 主站状态机（非阻塞） */
     Sensor_Task();              /* 从站周期轮询 + 继电器 DI/DO 缓存 */
-    LoRa_Task();                /* 配置帧下发 / 收帧 / 发送队列 */
+
+    /* USART3 被 ZigBee 抢走时 LoRa_Task 必须停：否则两个解析器吃同一串口缓冲 */
+    if (RadioLink_Active(RL_MOD_LORA))
+    {
+        LoRa_Task();            /* 配置帧下发 / 收帧 / 发送队列 */
+    }
 
     if (Timer_Expired(&s_node1_report_ms, ROLE_NODE_REPORT_MS))
     {
@@ -232,7 +238,7 @@ static void node2_report(motor_stat_t stat)
     {
         return;
     }
-    if (LoRa_Ready() && LoRa_SendJson(s_node2_json))
+    if (RadioLink_Active(RL_MOD_LORA) && LoRa_Ready() && LoRa_SendJson(s_node2_json))
     {
         printf("[ROLE] NODE2 tx %s\r\n", s_node2_json);
     }
@@ -339,7 +345,12 @@ void Role_Task(void)
 
     Rs485Bus_Poll();            /* 逐字节搬 UART5 → 判帧（电机应答靠它） */
     ServoMotor_Task();
-    LoRa_Task();
+
+    /* 串口槽位被抢走时让出：ZigBee 模式下 LoRa_Task 必须停 */
+    if (RadioLink_Active(RL_MOD_LORA))
+    {
+        LoRa_Task();
+    }
 
     /* 状态变化立刻回报；另外每 5s 兜底重报一次，防网关丢帧后状态不同步 */
     stat = ServoMotor_Status();
@@ -462,7 +473,7 @@ static void gw_publish(void)
         return;
     }
 
-    if (!Cell_Ready())
+    if (!RadioLink_Active(RL_MOD_4G) || !Cell_Ready())
     {
         printf("[ROLE] GATEWAY cell %s, hold %u item(s)\r\n",
                Cell_StateStr(), (unsigned)n);
@@ -487,7 +498,7 @@ static void gw_report_state(const char *id, unsigned value)
 {
     char buf[JSON_BUF_SMALL];
 
-    if (!Cell_Ready())
+    if (!RadioLink_Active(RL_MOD_4G) || !Cell_Ready())
     {
         return;
     }
@@ -575,7 +586,7 @@ void Role_OnMqttDownlink(const char *json)
     if (motor[0] != '\0')
     {
         /* 电机命令转发给电机节点，网关自己不驱动电机 */
-        if (LoRa_SendMotorCommand(motor))
+        if (RadioLink_Active(RL_MOD_LORA) && LoRa_SendMotorCommand(motor))
         {
             printf("[ROLE] GATEWAY forward motor=%s\r\n", motor);
         }
@@ -616,8 +627,16 @@ void Role_Task(void)
     Rs485Bus_Poll();                /* 逐字节搬 UART5 → 判帧 */
     Modbus_Poll();                  /* 继电器 DI/DO 轮询 + 平台写命令 */
     Sensor_Task();                  /* 解析继电器状态、写队列推进 */
-    LoRa_Task();
-    Cell_Task();
+
+    /* 网关两个槽位都可能被换掉（ZigBee / NB），换掉就得让出串口 */
+    if (RadioLink_Active(RL_MOD_LORA))
+    {
+        LoRa_Task();
+    }
+    if (RadioLink_Active(RL_MOD_4G))
+    {
+        Cell_Task();
+    }
 
     if (Timer_Expired(&s_gw_pub_ms, ROLE_GATEWAY_PUB_MS))
     {

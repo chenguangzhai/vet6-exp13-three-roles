@@ -44,6 +44,7 @@
 #include "lcd_ili9341.h" /* 2.4 寸 SPI LCD：PC6/PC7/PC8 + PD10~PD15 */
 #include "rx8010.h"      /* RX8010SJ RTC：I2C2 PB10/PB11 */
 #include "can_tja1050.h" /* CAN：PD0/PD1 重映射 2 */
+#include "icm20608.h"    /* 六轴姿态：I2C2 PB10/PB11，与 RX8010 共总线 */
 #include "pwm_light.h"   /* PA0 = TIM2_CH1 0~10V 调光 PWM */
 /* ===== 2026-12-12 按官方实验 13 方案新增：角色层 + 全传感器 ===== */
 #include "role.h"         /* 角色层：采集节点 / 电机节点 / 网关 三选一 */
@@ -54,6 +55,7 @@
 #include "json_util.h"    /* 官方 JSON 报文组包/解包（cJSON） */
 #include "cell.h"         /* 4G/MQTT：EC600M(官方) 或 ML307C，编译期二选一 */
 #include "rs485_bus.h"    /* RS485 单总线仲裁 */
+#include "radiolink.h"    /* 串口槽位调度：WiFi/BLE/ZigBee/NB 与 LoRa/4G 二选一 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -63,17 +65,18 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* 模块开关：1=开 0=关。练手板只接了串口，其余没焊的模块全关，
-   只留 Flash 参数 + 命令台（走 USART1）。将来接了哪个模块，把对应 0 改成 1。 */
-#define EN_FLASH_CHIP   0   /* W25Q16  板载 Flash */
-#define EN_ETH_CHIP     0   /* W5500   网口 */
-#define EN_I2C_RTC      0   /* I2C2 扫描 + RX8010 RTC */
-#define EN_LCD          0   /* ILI9341 屏 */
-#define EN_CAN          0   /* CAN 收发器 */
+/* 模块开关：1=开 0=关。B 类板载外设（Flash/网口/RTC/屏/CAN/RFID/PWM）已全部打开，
+   芯片没焊也只是开机打印一行 not found，命令台仍可用 `flash`/`eth`/`rtc`/`lcd`/`can`/`i2c` 现场探测。 */
+#define EN_FLASH_CHIP   1   /* W25Q16  板载 Flash */
+#define EN_ETH_CHIP     1   /* W5500   网口 */
+#define EN_I2C_RTC      1   /* I2C2 扫描 + RX8010 RTC */
+#define EN_LCD          1   /* ILI9341 屏 */
+#define EN_CAN          1   /* CAN 收发器 */
+#define EN_IMU          1   /* ICM20608 六轴（I2C2 PB10/PB11） */
 #define EN_KEY_ADC      0   /* TIM2 + 三路旋钮 ADC */
-#define EN_BUZZER       0   /* 蜂鸣器 */
-#define EN_RFID         0   /* RC522 读卡 */
-#define EN_FLASH_PARAM  1   /* 片内 Flash 参数：练手板可验 */
+#define EN_BUZZER       1   /* 蜂鸣器 */
+#define EN_RFID         1   /* RC522 读卡 */
+#define EN_FLASH_PARAM  0   /* 片内 Flash 参数：练手板可验 */
 #define EN_4G_LORA_485  0   /* 旧通道：已由 Role_Task 接管（LoRa/Cell/Modbus），保持 0 */
 #define EN_CLI          1   /* 命令台：走 USART1，练手板可验 */
 #define EN_PWM_LIGHT    1   /* PA0 调光 PWM：1kHz，顶层 `pwm <0-100>` 调 */
@@ -275,6 +278,21 @@ int main(void)
   }
 #endif
 
+#if EN_IMU
+  {
+    int imu = Icm_Init();      /* 内部会 I2C2_Init()，与 RTC 共用总线 */
+
+    if (imu == 0)
+    {
+      printf("[IMU] %s\r\n", Icm_Info());
+    }
+    else
+    {
+      printf("[IMU] not found (%d) %s\r\n", imu, Icm_Info());
+    }
+  }
+#endif
+
   /* TIM2 1ms 中断是按键状态机的基准，独立于 EN_KEY_ADC 启动：
      以前它被 EN_KEY_ADC 包着，开关一关 Key_Tick 就永远不跑。 */
   HAL_TIM_Base_Start_IT(&htim2);
@@ -324,6 +342,10 @@ int main(void)
   Ml307_Init();
 #endif
 
+  /* 槽位调度：先把三条串口的 owner 立好（USART3=LoRa、UART4=4G、USART2=空），
+     并把选通/复位脚打到确定初值，再让角色层去初始化真正占着串口的模块。 */
+  RadioLink_Init();
+
   /* 角色层：按 APP_ROLE_* 决定初始化哪些模块。
      采集节点 = ADC 传感器 + 温湿度/继电器 + LoRa255；
      电机节点 = 0xFA 步进电机 + ADC 按键 + LoRa255；
@@ -347,6 +369,9 @@ int main(void)
     /* 角色任务：采集/上报/转发/电机控制，内部全非阻塞 */
     Role_Task();
 
+    /* 串口槽位：推进切换时序 + 驱动当前 owner（WiFi/BLE/ZigBee/NB 的 AT 状态机） */
+    RadioLink_Task();
+
 #if EN_KEY_ADC
     Adc_Knob_Task();
 
@@ -368,6 +393,9 @@ int main(void)
 #endif
 #if EN_RFID
     RC522_Task();
+#endif
+#if EN_IMU
+    Icm_Task();               /* 20ms 采样一次，14 字节突发读 */
 #endif
 #if EN_FLASH_PARAM
     /* 按键测试暂关：练手板 KEY_2=PC13 是板载 LED，长按会被误触发

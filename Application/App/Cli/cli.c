@@ -34,7 +34,17 @@
 #include "modbus_rtu.h"      /* Modbus 主站状态 */
 #include "lora.h"            /* LoRa255 */
 #include "cell.h"            /* 4G / MQTT */
+#include "radiolink.h"       /* 串口槽位调度：切 WiFi/BLE/ZigBee/NB */
 #include "json_util.h"       /* JSON 组包 */
+
+/* B 类板载外设：Flash / 网口 / RTC / 屏 / CAN / I2C2 总线 */
+#include "w25q16.h"
+#include "w5500.h"
+#include "i2c2_bus.h"
+#include "rx8010.h"
+#include "lcd_ili9341.h"
+#include "can_tja1050.h"
+#include "icm20608.h"        /* 六轴姿态：I2C2 PB10/PB11 */
 
 #define CLI_ECHO        0U    /* 1 = 回显输入字符 */
 #define CLI_ARG_MAX     6U
@@ -64,6 +74,21 @@ static void Cmd_RfidRead(int argc, char **argv);
 static void Cmd_Beep(int argc, char **argv);
 static void Cmd_Led(int argc, char **argv);
 static void Cmd_Pwm(int argc, char **argv);
+static void Cmd_Flash(int argc, char **argv);
+static void Cmd_Eth(int argc, char **argv);
+static void Cmd_Rtc(int argc, char **argv);
+static void Cmd_Lcd(int argc, char **argv);
+static void Cmd_Can(int argc, char **argv);
+static void Cmd_I2c(int argc, char **argv);
+static void Cmd_Link(int argc, char **argv);
+static void Cmd_Imu(int argc, char **argv);
+
+/* B 类外设的探测结果缓存（-1 未探测 / 0 认到） */
+static int flash_probe(void);
+static int eth_probe(void);
+static int rtc_probe(void);
+static int lcd_probe(void);
+static int can_probe(void);
 
 static const cli_cmd_t s_cmds[] =
 {
@@ -85,6 +110,14 @@ static const cli_cmd_t s_cmds[] =
   {"beep",   Cmd_Beep,   "响两声"},
   {"led",    Cmd_Led,    "led <1-3> 翻转对应 LED"},
   {"pwm",    Cmd_Pwm,    "pwm 读亮度；pwm <0-100> 设 PA0 占空比"},
+  {"flash",  Cmd_Flash,  "flash info；read <16进制地址> <长度>；write <地址> <16进制字节>；erase <地址>"},
+  {"eth",    Cmd_Eth,    "eth info；eth reg <16进制地址> 读通用寄存器"},
+  {"rtc",    Cmd_Rtc,    "rtc 读时间；rtc set yy-mm-dd hh:mm:ss 写"},
+  {"lcd",    Cmd_Lcd,    "lcd test；lcd clear；lcd rect <x> <y> <w> <h> [色]"},
+  {"can",    Cmd_Can,    "can 状态；can send <16进制id> <16进制字节>；can recv"},
+  {"i2c",    Cmd_I2c,    "i2c 扫描；i2c read <地址> <寄存器>；i2c write <地址> <寄存器> <值>"},
+  {"link",   Cmd_Link,   "link 状态；link select <wifi|ble|lora|zigbee|4g|nb>；link send <模块> <文本>"},
+  {"imu",    Cmd_Imu,    "imu 读加速度/角速度；imu raw；imu set <采样周期ms>"},
 };
 
 #define CLI_CMD_COUNT  (sizeof(s_cmds) / sizeof(s_cmds[0]))
@@ -472,6 +505,35 @@ static void Cmd_SelfTest(int argc, char **argv)
   {
     r = Cell_SelfTest();
   }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "flash") == 1U))
+  {
+    r = flash_probe();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "eth") == 1U))
+  {
+    r = eth_probe();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "rtc") == 1U))
+  {
+    r = rtc_probe();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "lcd") == 1U))
+  {
+    r = lcd_probe();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "can") == 1U))
+  {
+    r = can_probe();
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "i2c") == 1U))
+  {
+    I2C2_Init();
+    r = (I2C2_Scan(0, 0U) > 0U) ? 0 : -1;
+  }
+  else if ((argc >= 2) && (cli_ieq(argv[1], "imu") == 1U))
+  {
+    r = Icm_SelfTest();
+  }
   else
   {
     r = Role_SelfTest();
@@ -629,6 +691,619 @@ static void Cmd_Pwm(int argc, char **argv)
     return;
   }
   printf("[CLI] pwm=%u%%\r\n", (unsigned)PwmLight_Set((uint8_t)v));
+}
+
+/* ==================== B 类板载外设 ==================== */
+
+/* 这几个芯片不一定焊了、也可能坏了：命令第一次用到才探测，结果缓存下来，
+   坏片不会每次调用都重走初始化（LCD 初始化本身就有 300 多毫秒延时）。 */
+static int8_t s_flash_ok = -1;
+static int8_t s_eth_ok   = -1;
+static int8_t s_rtc_ok   = -1;
+static int8_t s_lcd_ok   = -1;
+static int8_t s_can_ok   = -1;
+
+/**
+  * 函    数：按 16 进制解析一个数（地址/寄存器号）
+  * 参    数：s 字符串；max 允许上限
+  * 返 回 值：解析结果，-1 = 非法或超上限
+  */
+static int32_t cli_to_hex(const char *s, int32_t max)
+{
+  char *end = NULL;
+  unsigned long v;
+
+  if ((s == NULL) || (*s == '\0'))
+  {
+    return -1;
+  }
+  if ((s[0] == '0') && ((s[1] == 'x') || (s[1] == 'X')))
+  {
+    s += 2;
+  }
+  v = strtoul(s, &end, 16);
+  if ((end == NULL) || (*end != '\0') || (v > (unsigned long)max))
+  {
+    return -1;
+  }
+  return (int32_t)v;
+}
+
+/**
+  * 函    数：把连写的 16 进制串拆成字节（"A1B2" -> A1 B2）
+  * 参    数：s 字符串；out 输出；max 最多拆几个
+  * 返 回 值：拆出的字节数
+  */
+static uint8_t cli_hex_bytes(const char *s, uint8_t *out, uint8_t max)
+{
+  uint8_t n = 0U;
+
+  while ((*s != '\0') && (n < max))
+  {
+    char pair[3];
+    char *end = NULL;
+    unsigned long v;
+
+    pair[0] = s[0];
+    pair[1] = (s[1] != '\0') ? s[1] : '\0';
+    pair[2] = '\0';
+    v = strtoul(pair, &end, 16);
+    if ((end == NULL) || (*end != '\0'))
+    {
+      break;
+    }
+    out[n] = (uint8_t)v;
+    n++;
+    s += (s[1] != '\0') ? 2 : 1;
+  }
+  return n;
+}
+
+/**
+  * 函    数：按 16 字节一行打印一段内存
+  */
+static void cli_hexdump(uint32_t addr, const uint8_t *buf, uint32_t len)
+{
+  uint32_t i;
+
+  for (i = 0U; i < len; i++)
+  {
+    if ((i % 16U) == 0U)
+    {
+      printf("\r\n%06lX: ", (unsigned long)(addr + i));
+    }
+    printf("%02X ", (unsigned)buf[i]);
+  }
+  printf("\r\n");
+}
+
+static int flash_probe(void)
+{
+  if (s_flash_ok < 0)
+  {
+    s_flash_ok = (W25Q16_Init() == 0) ? 0 : -1;
+  }
+  return (int)s_flash_ok;
+}
+
+static int eth_probe(void)
+{
+  if (s_eth_ok < 0)
+  {
+    s_eth_ok = (W5500_Init() == 0) ? 0 : -1;
+  }
+  return (int)s_eth_ok;
+}
+
+static int rtc_probe(void)
+{
+  if (s_rtc_ok < 0)
+  {
+    I2C2_Init();
+    s_rtc_ok = (RX8010_Init() == 0) ? 0 : -1;
+  }
+  return (int)s_rtc_ok;
+}
+
+static int lcd_probe(void)
+{
+  if (s_lcd_ok < 0)
+  {
+    LCD_Init();
+    s_lcd_ok = 0;
+  }
+  return (int)s_lcd_ok;
+}
+
+static int can_probe(void)
+{
+  if (s_can_ok < 0)
+  {
+    s_can_ok = (CAN_Init() == 0) ? 0 : -1;
+  }
+  return (int)s_can_ok;
+}
+
+static void Cmd_Flash(int argc, char **argv)
+{
+  uint8_t buf[128];
+  int32_t addr;
+  int32_t len;
+  uint8_t n;
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "read") == 1U))
+  {
+    if (argc != 4)
+    {
+      printf("[CLI] usage: flash read <16进制地址> <长度 1-128>\r\n");
+      return;
+    }
+    addr = cli_to_hex(argv[2], 0x1FFFFF);
+    len  = cli_to_int(argv[3], 128);
+    if ((addr < 0) || (len < 1))
+    {
+      printf("[CLI] bad addr/len\r\n");
+      return;
+    }
+    if (flash_probe() != 0)
+    {
+      printf("[FLASH] chip not found (JEDEC=%06lX)\r\n", (unsigned long)W25Q16_JedecId());
+      return;
+    }
+    if (W25Q16_Read((uint32_t)addr, buf, (uint32_t)len) != 0)
+    {
+      printf("[FLASH] read failed\r\n");
+      return;
+    }
+    printf("[FLASH] read %ldB @0x%06lX", (long)len, (unsigned long)addr);
+    cli_hexdump((uint32_t)addr, buf, (uint32_t)len);
+    return;
+  }
+
+  if ((argc >= 4) && (cli_ieq(argv[1], "write") == 1U))
+  {
+    addr = cli_to_hex(argv[2], 0x1FFFFF);
+    if (addr < 0)
+    {
+      printf("[CLI] usage: flash write <16进制地址> <16进制字节，最多 32>\r\n");
+      return;
+    }
+    n = cli_hex_bytes(argv[3], buf, 32U);
+    if (n == 0U)
+    {
+      printf("[CLI] usage: flash write <16进制地址> <16进制字节，最多 32>\r\n");
+      return;
+    }
+    if (flash_probe() != 0)
+    {
+      printf("[FLASH] chip not found\r\n");
+      return;
+    }
+    if (W25Q16_WritePage((uint32_t)addr, buf, n) != 0)
+    {
+      printf("[FLASH] write failed\r\n");
+      return;
+    }
+    printf("[FLASH] wrote %uB @0x%06lX（同扇区须先 erase）\r\n",
+           (unsigned)n, (unsigned long)addr);
+    return;
+  }
+
+  if ((argc == 3) && (cli_ieq(argv[1], "erase") == 1U))
+  {
+    addr = cli_to_hex(argv[2], 0x1FFFFF);
+    if (addr < 0)
+    {
+      printf("[CLI] usage: flash erase <16进制地址>\r\n");
+      return;
+    }
+    if (flash_probe() != 0)
+    {
+      printf("[FLASH] chip not found\r\n");
+      return;
+    }
+    if (W25Q16_EraseSector((uint32_t)addr) != 0)
+    {
+      printf("[FLASH] erase failed\r\n");
+      return;
+    }
+    printf("[FLASH] sector erased @0x%06lX\r\n", (unsigned long)addr);
+    return;
+  }
+
+  printf("[FLASH] W25Q16 %s JEDEC=%06lX size=2MB\r\n",
+         (flash_probe() == 0) ? "OK" : "NOT FOUND",
+         (unsigned long)W25Q16_JedecId());
+}
+
+static void Cmd_Eth(int argc, char **argv)
+{
+  int32_t addr;
+
+  if ((argc == 3) && (cli_ieq(argv[1], "reg") == 1U))
+  {
+    addr = cli_to_hex(argv[2], 0xFFFF);
+    if (addr < 0)
+    {
+      printf("[CLI] usage: eth reg <16进制地址>\r\n");
+      return;
+    }
+    if (eth_probe() != 0)
+    {
+      printf("[ETH] chip not found\r\n");
+      return;
+    }
+    printf("[ETH] common[0x%04lX]=0x%02X\r\n", (unsigned long)addr,
+           (unsigned)W5500_Read8((uint16_t)addr, W5500_BSB_COMMON));
+    return;
+  }
+
+  if (eth_probe() == 0)
+  {
+    printf("[ETH] W5500 OK VERSIONR=0x%02X PHYCFGR=0x%02X\r\n",
+           (unsigned)W5500_Version(),
+           (unsigned)W5500_Read8(0x002Eu, W5500_BSB_COMMON));
+  }
+  else
+  {
+    printf("[ETH] W5500 not found (VERSIONR=0x%02X)\r\n", (unsigned)W5500_Version());
+  }
+}
+
+static void Cmd_Rtc(int argc, char **argv)
+{
+  RX8010_Time t;
+  unsigned y, mo, d, h, mi, s;
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "set") == 1U))
+  {
+    if (argc != 4)
+    {
+      printf("[CLI] usage: rtc set yy-mm-dd hh:mm:ss\r\n");
+      return;
+    }
+    if ((sscanf(argv[2], "%u-%u-%u", &y, &mo, &d) != 3) ||
+        (sscanf(argv[3], "%u:%u:%u", &h, &mi, &s) != 3))
+    {
+      printf("[CLI] usage: rtc set yy-mm-dd hh:mm:ss\r\n");
+      return;
+    }
+    if ((y > 99U) || (mo < 1U) || (mo > 12U) || (d < 1U) || (d > 31U) ||
+        (h > 23U) || (mi > 59U) || (s > 59U))
+    {
+      printf("[CLI] bad date/time\r\n");
+      return;
+    }
+    if (rtc_probe() != 0)
+    {
+      printf("[RTC] RX8010 not found\r\n");
+      return;
+    }
+    t.year = (uint8_t)y;
+    t.month = (uint8_t)mo;
+    t.day = (uint8_t)d;
+    t.weekday = 0U;
+    t.hour = (uint8_t)h;
+    t.minute = (uint8_t)mi;
+    t.second = (uint8_t)s;
+    if (RX8010_Write(&t) != 0)
+    {
+      printf("[RTC] write failed\r\n");
+      return;
+    }
+    printf("[RTC] set 20%02u-%02u-%02u %02u:%02u:%02u\r\n", y, mo, d, h, mi, s);
+    return;
+  }
+
+  if (rtc_probe() != 0)
+  {
+    printf("[RTC] RX8010 not found\r\n");
+    return;
+  }
+  if (RX8010_Read(&t) != 0)
+  {
+    printf("[RTC] read failed\r\n");
+    return;
+  }
+  printf("[RTC] 20%02u-%02u-%02u %02u:%02u:%02u wd=%u\r\n",
+         (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
+         (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second,
+         (unsigned)t.weekday);
+}
+
+static void Cmd_Lcd(int argc, char **argv)
+{
+  int32_t x, y, w, h;
+  int32_t color = (int32_t)LCD_RED;
+
+  if (lcd_probe() != 0)
+  {
+    printf("[LCD] init failed\r\n");
+    return;
+  }
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "test") == 1U))
+  {
+    LCD_FillRect(0U, 0U, 48U, 48U, LCD_RED);
+    LCD_FillRect(56U, 0U, 48U, 48U, LCD_GREEN);
+    LCD_FillRect(112U, 0U, 48U, 48U, LCD_BLUE);
+    printf("[LCD] 3 color blocks at top-left\r\n");
+    return;
+  }
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "clear") == 1U))
+  {
+    LCD_FillRect(0U, 0U, 64U, 64U, LCD_BLACK);
+    printf("[LCD] 64x64 black block at (0,0)\r\n");
+    return;
+  }
+
+  if ((argc >= 6) && (cli_ieq(argv[1], "rect") == 1U))
+  {
+    x = cli_to_int(argv[2], 239);
+    y = cli_to_int(argv[3], 319);
+    w = cli_to_int(argv[4], 64);
+    h = cli_to_int(argv[5], 64);
+    if ((x < 0) || (y < 0) || (w < 1) || (h < 1) ||
+        ((x + w) > 240) || ((y + h) > 320))
+    {
+      printf("[CLI] usage: lcd rect <x 0-239> <y 0-319> <w 1-64> <h 1-64>\r\n");
+      return;
+    }
+    if (argc >= 7)
+    {
+      int32_t c = cli_to_hex(argv[6], 0xFFFF);
+      if (c >= 0)
+      {
+        color = c;
+      }
+    }
+    LCD_FillRect((uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h, (uint16_t)color);
+    printf("[LCD] rect %ldx%ld at (%ld,%ld) color=0x%04lX\r\n",
+           (long)w, (long)h, (long)x, (long)y, (unsigned long)color);
+    return;
+  }
+
+  printf("[CLI] usage: lcd test | lcd clear | lcd rect <x> <y> <w> <h> [0xRRGGBB565]\r\n");
+}
+
+static void Cmd_Can(int argc, char **argv)
+{
+  uint8_t buf[8];
+  uint8_t n;
+  uint8_t len;
+  uint8_t k;
+  uint8_t got;
+  uint16_t id;
+  int32_t v;
+
+  if (can_probe() != 0)
+  {
+    printf("[CAN] init failed (PD0/PD1 重映射2)\r\n");
+    return;
+  }
+
+  if ((argc >= 4) && (cli_ieq(argv[1], "send") == 1U))
+  {
+    v = cli_to_hex(argv[2], 0x7FF);
+    n = cli_hex_bytes(argv[3], buf, 8U);
+    if ((v < 0) || (n == 0U))
+    {
+      printf("[CLI] usage: can send <16进制id 0-7FF> <16进制字节，最多 8>\r\n");
+      return;
+    }
+    if (CAN_SendStd((uint16_t)v, buf, n) != 0)
+    {
+      printf("[CAN] send failed\r\n");
+      return;
+    }
+    printf("[CAN] sent id=0x%03lX len=%u\r\n", (unsigned long)v, (unsigned)n);
+    return;
+  }
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "recv") == 1U))
+  {
+    got = 0U;
+    while (got < 4U)
+    {
+      if (CAN_PollStd(&id, buf, &len) != 1)
+      {
+        break;
+      }
+      printf("[CAN] rx id=0x%03X len=%u data=", (unsigned)id, (unsigned)len);
+      for (k = 0U; (k < len) && (k < 8U); k++)
+      {
+        printf("%02X ", (unsigned)buf[k]);
+      }
+      printf("\r\n");
+      got++;
+    }
+    if (got == 0U)
+    {
+      printf("[CAN] no frame\r\n");
+    }
+    return;
+  }
+
+  printf("[CAN] TJA1050 500kbps @ PD0/PD1 ready\r\n");
+}
+
+static void Cmd_I2c(int argc, char **argv)
+{
+  uint8_t found[16];
+  uint8_t buf[4];
+  uint8_t n;
+  uint8_t i;
+  int32_t addr;
+  int32_t reg;
+  int32_t val;
+
+  I2C2_Init();
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "read") == 1U))
+  {
+    if (argc != 4)
+    {
+      printf("[CLI] usage: i2c read <16进制地址> <16进制寄存器>\r\n");
+      return;
+    }
+    addr = cli_to_hex(argv[2], 0x7F);
+    reg  = cli_to_hex(argv[3], 0xFF);
+    if ((addr < 0) || (reg < 0))
+    {
+      printf("[CLI] usage: i2c read <16进制地址> <16进制寄存器>\r\n");
+      return;
+    }
+    if (I2C2_ReadReg((uint8_t)addr, (uint8_t)reg, buf, 1U) != 0)
+    {
+      printf("[I2C] NAK (addr=0x%02lX)\r\n", (unsigned long)addr);
+      return;
+    }
+    printf("[I2C] 0x%02lX reg0x%02lX = 0x%02X\r\n",
+           (unsigned long)addr, (unsigned long)reg, (unsigned)buf[0]);
+    return;
+  }
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "write") == 1U))
+  {
+    addr = (argc >= 5) ? cli_to_hex(argv[2], 0x7F) : -1;
+    reg  = (argc >= 5) ? cli_to_hex(argv[3], 0xFF) : -1;
+    val  = (argc >= 5) ? cli_to_hex(argv[4], 0xFF) : -1;
+    if ((addr < 0) || (reg < 0) || (val < 0))
+    {
+      printf("[CLI] usage: i2c write <16进制地址> <16进制寄存器> <16进制值>\r\n");
+      return;
+    }
+    buf[0] = (uint8_t)val;
+    if (I2C2_WriteReg((uint8_t)addr, (uint8_t)reg, buf, 1U) != 0)
+    {
+      printf("[I2C] NAK (addr=0x%02lX)\r\n", (unsigned long)addr);
+      return;
+    }
+    printf("[I2C] 0x%02lX reg0x%02lX <= 0x%02lX\r\n",
+           (unsigned long)addr, (unsigned long)reg, (unsigned long)val);
+    return;
+  }
+
+  n = I2C2_Scan(found, (uint8_t)sizeof(found));
+  printf("[I2C2] %u device(s):", (unsigned)n);
+  for (i = 0U; i < n; i++)
+  {
+    printf(" 0x%02X", (unsigned)found[i]);
+  }
+  printf("\r\n");
+}
+
+/**
+  * 函    数：打印一个浮点量（nano 库没有 %f，按三位小数拆成整数打印）
+  * 参    数：label 标签；v 数值
+  * 返 回 值：无
+  */
+static void cli_print_f3(const char *label, float v)
+{
+  int32_t m = (int32_t)(v * 1000.0f);
+  int32_t a = (m < 0) ? -m : m;
+
+  printf("%s=%s%ld.%03ld ", label, (m < 0) ? "-" : "",
+         (long)(a / 1000), (long)(a % 1000));
+}
+
+static void Cmd_Imu(int argc, char **argv)
+{
+  ICM20608_Data d;
+
+  if ((argc >= 3) && (cli_ieq(argv[1], "set") == 1U))
+  {
+    int32_t ms = cli_to_int(argv[2], 1000);
+
+    if (ms < 2)
+    {
+      printf("[CLI] usage: imu set <2-1000>\r\n");
+      return;
+    }
+    Icm_SetSampleMs((uint16_t)ms);
+    printf("[IMU] sample=%ldms\r\n", (long)ms);
+    return;
+  }
+
+  if (!Icm_Ready())
+  {
+    printf("[IMU] %s %s\r\n", Icm_StateStr(), Icm_Info());
+    return;
+  }
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "raw") == 1U))
+  {
+    (void)Icm_SampleNow();
+    if (!Icm_Read(&d))
+    {
+      printf("[IMU] no sample\r\n");
+      return;
+    }
+    printf("[IMU] raw a=%d,%d,%d g=%d,%d,%d t=%d id=0x%02X\r\n",
+           (int)d.ax, (int)d.ay, (int)d.az,
+           (int)d.gx, (int)d.gy, (int)d.gz, (int)d.temp_raw,
+           (unsigned)Icm_WhoAmI());
+    return;
+  }
+
+  (void)Icm_SampleNow();
+  if (!Icm_Read(&d))
+  {
+    printf("[IMU] no sample\r\n");
+    return;
+  }
+  printf("[IMU] ");
+  cli_print_f3("ax", d.ax_g);
+  cli_print_f3("ay", d.ay_g);
+  cli_print_f3("az", d.az_g);
+  printf("\r\n[IMU] ");
+  cli_print_f3("gx", d.gx_dps);
+  cli_print_f3("gy", d.gy_dps);
+  cli_print_f3("gz", d.gz_dps);
+  printf("\r\n[IMU] ");
+  cli_print_f3("temp", d.temp_c);
+  printf("id=0x%02X state=%s\r\n", (unsigned)Icm_WhoAmI(), Icm_StateStr());
+}
+
+static void Cmd_Link(int argc, char **argv)
+{
+  rl_mod_t m = RL_MOD_NONE;
+
+  if ((argc >= 3) && (cli_ieq(argv[1], "select") == 1U))
+  {
+    if (RadioLink_ParseMod(argv[2], &m) == false)
+    {
+      printf("[CLI] usage: link select <wifi|ble|lora|zigbee|4g|nb>\r\n");
+      return;
+    }
+    printf("[LINK] select %s -> %s\r\n", RadioLink_ModName(m),
+           cli_bool(RadioLink_Select(m)));
+    return;
+  }
+
+  if ((argc >= 4) && (cli_ieq(argv[1], "send") == 1U))
+  {
+    if (RadioLink_ParseMod(argv[2], &m) == false)
+    {
+      printf("[CLI] usage: link send <wifi|ble|lora|zigbee|4g|nb> <文本>\r\n");
+      return;
+    }
+    printf("[LINK] send %s -> %s\r\n", RadioLink_ModName(m),
+           cli_bool(RadioLink_Send(m, (const uint8_t *)argv[3],
+                                   (uint16_t)strlen(argv[3]))));
+    return;
+  }
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "selftest") == 1U))
+  {
+    int r = RadioLink_SelfTest();
+
+    printf("[LINK] selftest %s (%d)\r\n", (r == 0) ? "PASS" : "FAIL", r);
+    return;
+  }
+
+  RadioLink_Status();
 }
 
 /* ==================== 行缓冲与分发 ==================== */

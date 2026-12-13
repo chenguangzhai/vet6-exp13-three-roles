@@ -30,6 +30,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "role.h"   /* 只为 APP_ROLE_*：决定本节点 485 总线上挂了哪些从站 */
 
 /* ==================== 现场配置 ==================== */
 
@@ -44,6 +45,32 @@
 #define SENSOR_EN_PRESS         0   /* 从站 5，寄存器 0x0000，1 个（/10） */
 #define SENSOR_EN_PM            0   /* 从站 6，寄存器 0x0002，2 个 */
 
+/* ---- 本节点这条 485 总线上实际挂了哪些从站（2026-12-13 加）----
+   官方手册分工：节点 1 挂温湿度、节点 2 挂步进电机（0xFA 私有协议，不走 Modbus）、
+   节点 3（网关）挂继电器/远程 IO。所以每个节点这条总线上只有一个 Modbus 从站，
+   不挂的那个不要轮询——否则每秒发一帧没人应答，白等一次超时，还会把总线占住。
+   实现方式：没挂的从站照样注册进设备表，但 enabled=false，Modbus_Poll() 直接跳过。
+
+   现场接线和手册不一致时（例如网关上也接了温湿度），编译时覆盖即可，不用改代码：
+       -DSENSOR_EN_AIR_ON_NODE=1     或   -DSENSOR_EN_RELAY_ON_NODE=1
+   两头都接的场合还得注意两条从站都是 0x01：同一总线不能重地址，见 MEMORY 里的
+   「地址唯一」结论。 */
+#ifndef SENSOR_EN_AIR_ON_NODE
+#if (APP_ROLE_NODE2 + APP_ROLE_GATEWAY) != 0
+#define SENSOR_EN_AIR_ON_NODE   0   /* 电机节点/网关：这条总线上没有温湿度 */
+#else
+#define SENSOR_EN_AIR_ON_NODE   1   /* 采集节点：温湿度 0x01 */
+#endif
+#endif
+
+#ifndef SENSOR_EN_RELAY_ON_NODE
+#if APP_ROLE_GATEWAY
+#define SENSOR_EN_RELAY_ON_NODE 1   /* 网关：远程 IO / 继电器 0x01 */
+#else
+#define SENSOR_EN_RELAY_ON_NODE 0   /* 采集节点/电机节点：这条总线上没有继电器 */
+#endif
+#endif
+
 /* 各从站地址（官方节点版与网关版不一致时的统一口径，见方案 §12.1） */
 #define SENSOR_ADDR_AIR         0x01U
 #define SENSOR_ADDR_LIGHT       0x02U
@@ -52,8 +79,9 @@
 #define SENSOR_ADDR_PRESS       0x05U
 #define SENSOR_ADDR_PM          0x06U
 
-/* 继电器从站地址：官方节点版 sensor.c 写 0x07，网关版改 0x01 并重算 CRC。
-   默认按网关版 0x01；实机必须用读 DI/DO 确认模块拨码。 */
+/* 继电器从站地址：早期官方节点版 sensor.c 写 0x07；2026-12-13 核对现行实验指导书
+   （实验 4，p47-49）确认远程 IO 从站地址就是 0x01，与本工程默认值一致。
+   实机仍建议用 CLI `relay di` / `relay do` 读一次确认模块拨码。 */
 #define RELAY_ADDR              0x01U
 #define RELAY_REG_DI            0x012CU
 #define RELAY_REG_DO            0x014CU

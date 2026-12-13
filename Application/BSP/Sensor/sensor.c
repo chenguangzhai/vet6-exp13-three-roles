@@ -582,14 +582,17 @@ void Sensor_Init(void)
 #if SENSOR_ENABLE
     s_data = (sensor_data_t){0};
 
-    /* 温湿度：0x01 / 0x0000 / 2 个寄存器 / 1s（官方 5s 上报，1s 读一次足够） */
+    /* 温湿度：0x01 / 0x0000 / 2 个寄存器 / 1s（官方 5s 上报，1s 读一次足够）
+       只有采集节点这条总线挂温湿度；网关挂的是继电器。没挂的从站照旧注册进表，
+       但 enabled=false，Modbus_Poll() 直接跳过，不占总线也不会每轮白等超时。
+       宏的来源与覆盖方法见 sensor.h。 */
     s_dev_air = s_add_dev("air", SENSOR_ADDR_AIR, 0x0000U, 2U,
-                          SENSOR_POLL_MS, true, s_cb_air);
+                          SENSOR_POLL_MS, SENSOR_EN_AIR_ON_NODE, s_cb_air);
 
-    /* 继电器 DI：0x01 / 0x012C / 4 个寄存器 / 1s，常开轮询 */
+    /* 继电器 DI：0x01 / 0x012C / 4 个寄存器 / 1s，常开轮询（只在网关板上有效） */
     s_dev_relay_di = s_add_dev("relay_di", RELAY_ADDR, RELAY_REG_DI,
-                               (uint16_t)RELAY_CH_NUM, RELAY_POLL_MS, true,
-                               s_cb_relay_di);
+                               (uint16_t)RELAY_CH_NUM, RELAY_POLL_MS,
+                               SENSOR_EN_RELAY_ON_NODE, s_cb_relay_di);
 
     /* 继电器 DO：0x01 / 0x014C / 4 个寄存器 / 1s，先关着，由 Task 按需打开 */
     s_dev_relay_do = s_add_dev("relay_do", RELAY_ADDR, RELAY_REG_DO,
@@ -628,8 +631,10 @@ void Sensor_Init(void)
     s_mask_com = 0U;
     Timer_Reset(&s_t_do);
 
-    /* 上电先读一次 DO，和 DI 的首轮轮询一起把继电器状态补齐 */
+    /* 上电先读一次 DO，和 DI 的首轮轮询一起把继电器状态补齐（本节点没继电器就跳过） */
+#if SENSOR_EN_RELAY_ON_NODE
     (void)Sensor_RelayReadDO();
+#endif
 #endif /* SENSOR_ENABLE */
 }
 
@@ -667,11 +672,13 @@ void Sensor_Task(void)
         s_do_need_disarm = false;
     }
 
-    /* ---- 3) 每 1s 提交一次继电器 DO 读 ---- */
+    /* ---- 3) 每 1s 提交一次继电器 DO 读（采集/电机节点的总线上没有继电器，跳过） ---- */
+#if SENSOR_EN_RELAY_ON_NODE
     if (Timer_Expired(&s_t_do, RELAY_POLL_MS))
     {
         (void)Sensor_RelayReadDO();
     }
+#endif
 
     /* ---- 4) 继电器写事务兜底：回调迟迟不来时解除卡死 ---- */
     if (s_wr_busy && Timer_Timeout(&s_wr_t0, SENSOR_WR_TIMEOUT_MS))
@@ -703,7 +710,7 @@ const sensor_data_t *Sensor_Data(void)
   */
 bool Sensor_RelayReadDI(void)
 {
-#if SENSOR_ENABLE
+#if (SENSOR_ENABLE && SENSOR_EN_RELAY_ON_NODE)
     if (s_dev_relay_di < 0)
     {
         return false;
@@ -723,7 +730,7 @@ bool Sensor_RelayReadDI(void)
   */
 bool Sensor_RelayReadDO(void)
 {
-#if SENSOR_ENABLE
+#if (SENSOR_ENABLE && SENSOR_EN_RELAY_ON_NODE)
     if (s_dev_relay_do < 0)
     {
         return false;
@@ -745,7 +752,7 @@ bool Sensor_RelayReadDO(void)
   */
 bool Sensor_RelayWrite(uint8_t com, bool on)
 {
-#if SENSOR_ENABLE
+#if (SENSOR_ENABLE && SENSOR_EN_RELAY_ON_NODE)
     if (com >= RELAY_CH_NUM)
     {
         return false;
@@ -768,7 +775,7 @@ bool Sensor_RelayWrite(uint8_t com, bool on)
   */
 bool Sensor_RelayWriteMask(uint8_t mask)
 {
-#if SENSOR_ENABLE
+#if (SENSOR_ENABLE && SENSOR_EN_RELAY_ON_NODE)
     s_mask_value = mask;
     s_mask_com = 0U;
     s_mask_active = true;
