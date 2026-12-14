@@ -2,8 +2,9 @@
  * @file    lcd_ili9341.h
  * @brief   VET6 2.4 寸 8P SPI LCD（ILI9341 类，软件 SPI）
  *
- * 脚位：RES=PC6、MOSI=PC7、CLK=PC8、CS1=PD12、CS2=PD11、
- *       DC=PD15、BLK=PD14、PEN=PD10（触摸中断）、MISO=PD13。
+ * 脚位：RES=PC6、MOSI=PC7、CLK=PC8、CS1=PD12、DC=PD15、
+ *       BLK=PD14、PEN=PD10（触摸中断）、MISO=PD13。
+ * CS2=PD11 归触摸驱动所有，本驱动不再拉它。
  * 原理图只写“2.4 寸 8P + 触摸”，未写控制器型号；按最常见的 ILI9341
  * 初始化序列实现。若上板花屏/不亮，先确认控制器（ST7735/ILI9341）。
  */

@@ -40,6 +40,7 @@
 #include "i2c2_bus.h"
 #include "rx8010.h"
 #include "lcd_ili9341.h"
+#include "touch.h"
 #include "can_tja1050.h"
 
 #define CLI_ECHO        0U    /* 1 = 回显输入字符 */
@@ -74,6 +75,7 @@ static void Cmd_Pwm(int argc, char **argv);
 static void Cmd_Flash(int argc, char **argv);
 static void Cmd_Rtc(int argc, char **argv);
 static void Cmd_Lcd(int argc, char **argv);
+static void Cmd_Touch(int argc, char **argv);
 static void Cmd_Can(int argc, char **argv);
 static void Cmd_I2c(int argc, char **argv);
 static void Cmd_Link(int argc, char **argv);
@@ -106,6 +108,7 @@ static const cli_cmd_t s_cmds[] =
   {"flash",  Cmd_Flash,  "flash info；read <16进制地址> <长度>；write <地址> <16进制字节>；erase <地址>"},
   {"rtc",    Cmd_Rtc,    "rtc 读时间；rtc set yy-mm-dd hh:mm:ss 写"},
   {"lcd",    Cmd_Lcd,    "lcd test；lcd clear；lcd rect <x> <y> <w> <h> [色]"},
+  {"touch",  Cmd_Touch,  "touch 读触摸；touch raw 读物理 AD；touch cal <a> <b> <c> <d> 设校准"},
   {"can",    Cmd_Can,    "can 状态；can send <16进制id> <16进制字节>；can recv"},
   {"i2c",    Cmd_I2c,    "i2c 扫描；i2c read <地址> <寄存器>；i2c write <地址> <寄存器> <值>"},
   {"link",   Cmd_Link,   "link 看当前链路与宏值；link send <模块> <文本>；link selftest"},
@@ -152,6 +155,24 @@ static int32_t cli_to_int(const char *s, int32_t max)
   if ((end == NULL) || (*end != '\0') || (v < 0L) || (v > (long)max))
   {
     return -1;
+  }
+  return (int32_t)v;
+}
+
+/* 允许负数的定点解析，非法时返回 0x7FFFFFFF。 */
+static int32_t cli_parse_signed(const char *s, int32_t lo, int32_t hi)
+{
+  char *end = NULL;
+  long v;
+
+  if ((s == NULL) || (*s == '\0'))
+  {
+    return 0x7FFFFFFF;
+  }
+  v = strtol(s, &end, 10);
+  if ((end == NULL) || (*end != '\0') || (v < (long)lo) || (v > (long)hi))
+  {
+    return 0x7FFFFFFF;
   }
   return (int32_t)v;
 }
@@ -984,6 +1005,67 @@ static void Cmd_Lcd(int argc, char **argv)
   }
 
   printf("[CLI] usage: lcd test | lcd clear | lcd rect <x> <y> <w> <h> [0xRRGGBB565]\r\n");
+}
+
+static void Cmd_Touch(int argc, char **argv)
+{
+  const touch_point_t *p;
+  uint16_t rx, ry;
+  int32_t a, b, c, d;
+
+  if (Touch_Ready() == 0U)
+  {
+    printf("[TOUCH] disabled (EN_TOUCH=0)\r\n");
+    return;
+  }
+
+  if ((argc >= 2) && (cli_ieq(argv[1], "raw") == 1U))
+  {
+    if (Touch_ScanRaw(&rx, &ry) != 0U)
+    {
+      printf("[TOUCH] raw x=%u y=%u\r\n", (unsigned)rx, (unsigned)ry);
+    }
+    else
+    {
+      printf("[TOUCH] raw read failed\r\n");
+    }
+    return;
+  }
+
+  if ((argc >= 6) && (cli_ieq(argv[1], "cal") == 1U))
+  {
+    a = cli_parse_signed(argv[2], -1000000L, 1000000L);
+    b = cli_parse_signed(argv[3], -32768L, 32767L);
+    c = cli_parse_signed(argv[4], -1000000L, 1000000L);
+    d = cli_parse_signed(argv[5], -32768L, 32767L);
+    if ((a == 0x7FFFFFFF) || (b == 0x7FFFFFFF) ||
+        (c == 0x7FFFFFFF) || (d == 0x7FFFFFFF))
+    {
+      printf("[CLI] usage: touch cal <xfac*100000> <xoff> <yfac*100000> <yoff>\r\n");
+      return;
+    }
+    Touch_SetCal(a, (int16_t)b, c, (int16_t)d);
+    printf("[TOUCH] cal %ld %ld %ld %ld\r\n", (long)a, (long)b, (long)c, (long)d);
+    return;
+  }
+
+  if (argc >= 2)
+  {
+    printf("[CLI] usage: touch | touch raw | touch cal <a> <b> <c> <d>\r\n");
+    return;
+  }
+
+  p = Touch_GetState();
+  if (p->pressed != 0U)
+  {
+    printf("[TOUCH] pressed=1 x=%u y=%u raw=%u,%u\r\n",
+           (unsigned)p->x, (unsigned)p->y,
+           (unsigned)p->raw_x, (unsigned)p->raw_y);
+  }
+  else
+  {
+    printf("[TOUCH] pressed=0\r\n");
+  }
 }
 
 static void Cmd_Can(int argc, char **argv)

@@ -15,8 +15,6 @@
 
 #define LCD_CS1_PORT   GPIOD
 #define LCD_CS1_PIN    GPIO_PIN_12
-#define LCD_CS2_PORT   GPIOD
-#define LCD_CS2_PIN    GPIO_PIN_11
 #define LCD_DC_PORT    GPIOD
 #define LCD_DC_PIN     GPIO_PIN_15
 #define LCD_BLK_PORT   GPIOD
@@ -88,13 +86,12 @@ void LCD_Init(void)
 
     LCD_CS_HIGH();
     LCD_CLK_LOW();
-    HAL_GPIO_WritePin(LCD_CS2_PORT, LCD_CS2_PIN, GPIO_PIN_SET);
 
     gpio.Mode = GPIO_MODE_OUTPUT_PP;
     gpio.Speed = GPIO_SPEED_FREQ_HIGH;
     gpio.Pin = LCD_RES_PIN | LCD_MOSI_PIN | LCD_CLK_PIN;
     HAL_GPIO_Init(GPIOC, &gpio);
-    gpio.Pin = LCD_CS1_PIN | LCD_CS2_PIN | LCD_DC_PIN | LCD_BLK_PIN;
+    gpio.Pin = LCD_CS1_PIN | LCD_DC_PIN | LCD_BLK_PIN;
     HAL_GPIO_Init(GPIOD, &gpio);
 
     gpio.Pin = LCD_PEN_PIN | LCD_MISO_PIN;

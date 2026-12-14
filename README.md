@@ -265,6 +265,7 @@ LoRa 没配好时是 `[ROLE] NODE1 lora CONFIG, drop: {...}`（不阻塞、不�
 | `flash` | `flash info` / `flash read <地址> <长度>` / `flash write <地址> <hex>` / `flash erase <地址>` | 板载 W25Q16 读写擦（单扇区） |
 | `rtc` | `rtc` / `rtc set yy-mm-dd hh:mm:ss` | RX8010SJ 读/写时间 |
 | `lcd` | `lcd test` / `lcd clear` / `lcd rect <x> <y> <w> <h> [色]` | ILI9341 小块测试（整屏填充超看门狗，故意不给） |
+| `touch` | `touch` / `touch raw` / `touch cal <a> <b> <c> <d>` | 电阻触摸状态/物理 AD；校准系数按 ×100000 整数传参 |
 | `can` | `can` / `can send <id> <hex>` / `can recv` | CAN 500kbps 收发 |
 | `i2c` | `i2c` / `i2c read <地址> <寄存器>` / `i2c write <地址> <寄存器> <值>` | I2C2 扫描/读写 |
 | `link` | `link` / `link send <模块> <文本>` / `link selftest` | 看当前链路（含编译期宏值）；手动发一条数据；链路自检 |

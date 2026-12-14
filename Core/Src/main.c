@@ -38,6 +38,7 @@
 #include "w25q16.h"      /* 板载 W25Q16：PB12~PB15 软件 SPI */
 #include "i2c2_bus.h"    /* I2C2：PB10/PB11，RTC + 陀螺仪 */
 #include "lcd_ili9341.h" /* 2.4 寸 SPI LCD：PC6/PC7/PC8 + PD10~PD15 */
+#include "touch.h"       /* 电阻触摸：CS2=PD11 / PEN=PD10，与 LCD 共用 SPI */
 #include "rx8010.h"      /* RX8010SJ RTC：I2C2 PB10/PB11 */
 #include "can_tja1050.h" /* CAN：PD0/PD1 重映射 2 */
 #include "pwm_light.h"   /* PA0 = TIM2_CH1 0~10V 调光 PWM */
@@ -65,6 +66,7 @@
 #define EN_FLASH_CHIP   1   /* W25Q16  板载 Flash */
 #define EN_I2C_RTC      1   /* I2C2 扫描 + RX8010 RTC */
 #define EN_LCD          1   /* ILI9341 屏 */
+#define EN_TOUCH        1   /* 电阻触摸（官方 touch.c 移植，CS2=PD11） */
 #define EN_CAN          1   /* CAN 收发器 */
 #define EN_BUZZER       1   /* 蜂鸣器 */
 #define EN_RFID         1   /* RC522 读卡 */
@@ -211,6 +213,11 @@ int main(void)
   Board_Watchdog_Feed();      /* LCD_Init 内部 440ms 纯延时，喂完再往下 */
 #endif
 
+#if EN_TOUCH
+  Touch_Init();
+  printf("[TOUCH] ready (CS2=PD11 PEN=PD10)\r\n");
+#endif
+
 #if EN_CAN
   if (CAN_Init() == 0)
   {
@@ -298,6 +305,9 @@ int main(void)
 
 #if EN_RFID
     RC522_Task();
+#endif
+#if EN_TOUCH
+    Touch_Task();       /* 20ms 轮询触摸，更新全局坐标 */
 #endif
 #if EN_BUZZER
     Buzzer_Task();

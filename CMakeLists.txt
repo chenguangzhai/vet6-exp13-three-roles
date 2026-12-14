@@ -57,6 +57,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Flash_W25Q16/w25q16.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/I2C2/i2c2_bus.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/LCD/lcd_ili9341.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Touch/touch.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RC522/rc522.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RTC/rx8010.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/UART/uart_app.c
@@ -91,6 +92,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Flash_W25Q16
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/I2C2
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/LCD
+    ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/Touch
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RC522
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/RTC
     ${CMAKE_CURRENT_SOURCE_DIR}/Application/BSP/UART
