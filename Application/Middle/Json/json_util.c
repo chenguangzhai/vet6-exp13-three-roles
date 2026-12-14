@@ -303,14 +303,15 @@ static bool json_depth_ok(const char *s, uint8_t max_depth)
 }
 
 /**
-  * @brief  校验并解析出"顶层对象"
+  * @brief  带长度/深度护栏的 cJSON 解析（所有外部输入必须走这里）
   * @return 非 NULL 时调用方负责 cJSON_Delete；NULL 表示输入不可用
-  * @note   用 ParseWithOpts(require_null_terminated=1)：允许尾部空白（LoRa 帧常带
-  *         \r\n），但拒绝尾随垃圾（"{}xx" 这种半帧不能被当成合法报文）。
+  * @note   cJSON_ParseWithOpts 自身是递归下降，1KB 栈（_Min_Stack_Size）下
+  *         深嵌套会直接爆栈；这里先过 JSON_IN_MAX 与 JSON_MAX_DEPTH 两道闸。
+  *         require_null_terminated=1：允许尾部空白（LoRa 帧常带 \r\n），
+  *         但拒绝尾随垃圾（"{}xx" 这种半帧不能被当成合法报文）。
   */
-static cJSON *json_object_root(const char *json)
+static cJSON *json_parse_guarded(const char *json)
 {
-    cJSON *root;
     size_t len;
 
     if (json == NULL)
@@ -326,8 +327,17 @@ static cJSON *json_object_root(const char *json)
     {
         return NULL;
     }
+    return cJSON_ParseWithOpts(json, NULL, 1);
+}
 
-    root = cJSON_ParseWithOpts(json, NULL, 1);
+/**
+  * @brief  校验并解析出"顶层对象"
+  * @return 非 NULL 时调用方负责 cJSON_Delete；NULL 表示输入不可用
+  */
+static cJSON *json_object_root(const char *json)
+{
+    cJSON *root = json_parse_guarded(json);
+
     if (root == NULL)
     {
         return NULL;
@@ -882,15 +892,11 @@ uint16_t Json_BuildProperty(const char *const *items, uint8_t n, char *buf,
             continue;
         }
 
-        src = cJSON_ParseWithOpts(items[i], NULL, 1);
+        /* 必须走护栏：MQTT/LoRa 下行都可能带深嵌套，裸解析会递归爆 1KB 栈 */
+        src = json_object_root(items[i]);
         if (src == NULL)
         {
             continue;                   /* 坏帧跳过，不拖垮整包 */
-        }
-        if (!cJSON_IsObject(src))
-        {
-            cJSON_Delete(src);
-            continue;
         }
 
         /* 逐字段展开成官方格式：{"id":"Temp","value":"25.2"} */
@@ -966,7 +972,8 @@ bool Json_ParseDownlink(const char *json, char *led, char *com0, char *motor,
     /* 下行的两种合法形状都要认：
        1) 官方平台：[{"id":"led","value":"50"},{"id":"com0","value":"1"}]
        2) 本工程早期约定/手工调试：{"led":"1","com0":"0","motor":"-1"} */
-    root = cJSON_ParseWithOpts(json, NULL, 1);
+    /* 顶层允许是数组（官方格式）或对象（早期约定），所以走通用护栏而非 object_root */
+    root = json_parse_guarded(json);
     if (root == NULL)
     {
         return false;
@@ -1222,8 +1229,9 @@ int Json_SelfTest(void)
     JSON_ST(strcmp(com0, "1") == 0);
     JSON_ST(strcmp(motor, "2") == 0);
 
-    /* 值越界 / 键不认识：一个都不能算识别成功 */
-    JSON_ST(!Json_ParseDownlink("{\"led\":\"9\"}", led, NULL, NULL,
+    /* 值越界 / 键不认识：一个都不能算识别成功。
+       led 是 0~100 的亮度百分比，"9" 其实合法（旧自检误用例，导致上电必报 JSON FAIL） */
+    JSON_ST(!Json_ParseDownlink("{\"led\":\"101\"}", led, NULL, NULL,
                                 (uint16_t)sizeof(led)));
     JSON_ST(!Json_ParseDownlink("{\"fan\":\"1\"}", led, NULL, NULL,
                                 (uint16_t)sizeof(led)));

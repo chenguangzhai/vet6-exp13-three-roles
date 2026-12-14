@@ -18,3 +18,8 @@
 /*.o
 /*.hex
 /*.elf
+
+# 审计 / 宿主测试的产物（脚本和报告要进仓库，编译产物不进）
+/tools/host_test/build/
+/tools/audit/out/logs/
+__pycache__/

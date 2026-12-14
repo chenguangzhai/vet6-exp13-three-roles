@@ -7,11 +7,6 @@
   *
   * 官方命令表（逐字节照抄，含 CRC）：
   *   温湿度  01 03 00 00 00 02 C4 0B
-  *   光照    02 03 00 02 00 02 65 F8      （默认关，见下方宏）
-  *   CO2     03 03 00 02 00 01 24 28
-  *   O2      04 03 00 02 00 01 25 9F
-  *   气压    05 03 00 00 00 01 85 8E
-  *   PM2.5   06 03 00 02 00 02 64 7C
   *   继电器 DI 01 03 01 2C 00 04 …
   *   继电器 DO 01 03 01 4C 00 04 …
   *   继电器 COM0 开 01 10 01 4C 00 01 02 00 01 79 5C
@@ -36,14 +31,6 @@
 
 /* 1 = 启用本模块（温湿度 + 继电器）；0 = 编成空函数 */
 #define SENSOR_ENABLE           1
-
-/* 可选从站默认全部关闭：单体温湿度 + 继电器是实验 13 的默认现场。
-   接上对应变送器后逐个改 1，设备表会自动多出表项。 */
-#define SENSOR_EN_LIGHT_RS485   0   /* 从站 2，寄存器 0x0002，2 个 */
-#define SENSOR_EN_CO2           0   /* 从站 3，寄存器 0x0002，1 个 */
-#define SENSOR_EN_O2            0   /* 从站 4，寄存器 0x0002，1 个（/10） */
-#define SENSOR_EN_PRESS         0   /* 从站 5，寄存器 0x0000，1 个（/10） */
-#define SENSOR_EN_PM            0   /* 从站 6，寄存器 0x0002，2 个 */
 
 /* ---- 本节点这条 485 总线上实际挂了哪些从站（2026-12-13 加）----
    官方手册分工：节点 1 挂温湿度、节点 2 挂步进电机（0xFA 私有协议，不走 Modbus）、
@@ -73,11 +60,6 @@
 
 /* 各从站地址（官方节点版与网关版不一致时的统一口径，见方案 §12.1） */
 #define SENSOR_ADDR_AIR         0x01U
-#define SENSOR_ADDR_LIGHT       0x02U
-#define SENSOR_ADDR_CO2         0x03U
-#define SENSOR_ADDR_O2          0x04U
-#define SENSOR_ADDR_PRESS       0x05U
-#define SENSOR_ADDR_PM          0x06U
 
 /* 继电器从站地址：早期官方节点版 sensor.c 写 0x07；2026-12-13 核对现行实验指导书
    （实验 4，p47-49）确认远程 IO 从站地址就是 0x01，与本工程默认值一致。
@@ -98,10 +80,6 @@
 #define SENSOR_VALID_AIR        0x01U
 #define SENSOR_VALID_LIGHT      0x02U
 #define SENSOR_VALID_SMOKE      0x04U
-#define SENSOR_VALID_CO2        0x08U
-#define SENSOR_VALID_O2         0x10U
-#define SENSOR_VALID_PRESS      0x20U
-#define SENSOR_VALID_PM         0x40U
 #define SENSOR_VALID_RELAY      0x80U
 
 typedef struct
@@ -110,11 +88,6 @@ typedef struct
     float    humi_pct;      /* %RH */
     uint32_t lux;           /* lx，0~200000（PC0 模拟量） */
     uint16_t smoke_ppm;     /* ppm，0~10000（PC1 模拟量） */
-    uint16_t co2_ppm;       /* ppm */
-    float    o2_pct;        /* % */
-    float    pressure;      /* hPa（官方 /10） */
-    uint16_t pm25;          /* µg/m³ */
-    uint16_t pm10;          /* µg/m³ */
     uint32_t timestamp_ms;  /* 最近一次刷新时刻 */
     uint8_t  valid_mask;
 } sensor_data_t;

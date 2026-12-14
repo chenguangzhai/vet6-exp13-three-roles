@@ -6,7 +6,7 @@
   *   例程 06 的上电初始化顺序（0x82 模式 0x05 → 0x90 → 0x94 → 0x91）。
   *
   * 为什么不是一个「发一帧睡 100ms」的函数：
-  *   电机与 Modbus 从站（温湿度/光照/CO2/继电器）共用 UART5，官方每个电机
+  *   电机与 RS485 温湿度/继电器从站共用 UART5，官方每个电机
   *   函数里都带 delay_ms(80~120)，会把 Modbus 轮询一起卡住；而且按键/平台
   *   下行是随时来的，阻塞式发送会丢事件。这里改成：
   *
@@ -418,11 +418,6 @@ static motor_ack_res_t Motor_ParseAck(const uint8_t *buf, uint16_t len, uint8_t 
 
 /* ==================== 队列（环形，深度 2 的幂） ==================== */
 
-static uint8_t Motor_QueueFree(void)
-{
-    return (uint8_t)(MOTOR_QUEUE_DEPTH - s_q_count);
-}
-
 static bool Motor_QueuePush(const motor_cmd_t *cmd)
 {
     if ((cmd == NULL) || (s_q_count >= MOTOR_QUEUE_DEPTH))
@@ -590,18 +585,6 @@ static void Motor_ScheduleRetry(uint32_t now)
         s_stat = MOTOR_STAT_FAULT;
         MOTOR_PRINTF("[MOTOR] give up -> FAULT\r\n");
     }
-}
-
-/* 应答帧合法但状态字节表示命令被拒：重试没有意义，直接失败 */
-static void Motor_FailTerminal(uint32_t now)
-{
-    Motor_Release();
-    s_active_valid = false;
-    Motor_QueueDrop();
-    s_tx_state = MOTOR_ST_IDLE;
-    s_stat = MOTOR_STAT_FAULT;
-    s_last_bus_ms = now;
-    MOTOR_PRINTF("[MOTOR] status error -> FAULT\r\n");
 }
 
 /* 丢掉在途事务（急停抢占用）：释放总线、清 active、回 IDLE */

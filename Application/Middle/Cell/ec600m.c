@@ -1308,8 +1308,9 @@ static int ec600m_test_build(void)
     {
         return 1;
     }
+    /* 自检必须对着组包实际产物断言：ec600m_build_sub 用 QoS=0（见 :372-374） */
     if ((strstr(cmd, CELL_MQTT_SUB_TOPIC) == NULL) ||
-        (strstr(cmd, "\",1\r\n") == NULL))
+        (strstr(cmd, "\",0\r\n") == NULL))
     {
         return 1;
     }

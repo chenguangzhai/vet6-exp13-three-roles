@@ -1,5 +1,6 @@
 #include "board.h"
 #include <stddef.h>         /* NULL */
+#include <stdio.h>          /* snprintf，Board_FmtFixed1 用 */
 #include "stm32f1xx_hal.h"
 #include "main.h" 
 
@@ -270,4 +271,41 @@ void Board_Watchdog_Feed(void)
 	Delay_Us(10U);
 	Board_GPIO_WritePin(WD_FEED, false);
 #endif
+}
+
+/**
+  * 函    数：把浮点量格式化成 1 位小数（nano 库的替代品）
+  * 参    数：dst 输出缓冲（至少 8 字节才放得下 -1234.5）
+  * 参    数：cap 缓冲容量，含结尾 '\0'
+  * 参    数：v   数值
+  * 返 回 值：无
+  * 注    意：先乘 10 再四舍五入成整数，最后按 "%ld.%ld" 拆位。
+  *           不用 printf 的 %f：newlib-nano 未编浮点格式化，会输出空串。
+  *           也不用 lroundf：省掉 libm 依赖，浮点转整数走 libgcc 软浮点即可。
+  *           NaN/Inf 这种异常值打印成 "--"，避免整数转换的未定义行为。
+  */
+void Board_FmtFixed1(char *dst, uint16_t cap, float v)
+{
+	int32_t m;
+	int32_t a;
+
+	if((dst == NULL) || (cap < 3U))
+	{
+		return;
+	}
+	if(v != v)          /* NaN */
+	{
+		(void)snprintf(dst, (size_t)cap, "%s", "--");
+		return;
+	}
+	if((v > 3200000.0f) || (v < -3200000.0f))   /* 超出 int32/10 的量程 */
+	{
+		(void)snprintf(dst, (size_t)cap, "%s", "--");
+		return;
+	}
+
+	m = (int32_t)((v >= 0.0f) ? (v * 10.0f + 0.5f) : (v * 10.0f - 0.5f));
+	a = (m < 0) ? -m : m;
+	(void)snprintf(dst, (size_t)cap, "%s%ld.%ld",
+	               (m < 0) ? "-" : "", (long)(a / 10), (long)(a % 10));
 }

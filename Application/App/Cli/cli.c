@@ -7,8 +7,7 @@
   * 再敲一次 `sensor` / `motor` 查询。
   *
   * 2026-12-12 按官方实验 13 方案重写：命令集从「模块调试」扩到「角色 + 传感器
-  * + 继电器 + 电机 + LoRa + 4G/MQTT + 自检」，旧的 knob/ml307 两条命令被
-  * adc/cell 取代（旋钮模块 Adc_Knob 与新的 ADC-DMA 扫描冲突，已停用）。
+ * + 继电器 + 电机 + LoRa + 4G/MQTT + 自检」；knob/ml307 命令已随模块删除。
   */
 #include "cli.h"
 
@@ -19,7 +18,6 @@
 
 #include "uart_app.h"        /* 收行 + printf 落地到日志口 */
 #include "board.h"           /* LED / 计时 */
-#include "flash_param.h"     /* 掉电参数 */
 #include "rc522.h"           /* 读卡 */
 #include "buzzer.h"          /* 蜂鸣器 */
 #include "pwm_light.h"       /* PA0 调光 PWM */
@@ -39,15 +37,15 @@
 
 /* B 类板载外设：Flash / 网口 / RTC / 屏 / CAN / I2C2 总线 */
 #include "w25q16.h"
-#include "w5500.h"
 #include "i2c2_bus.h"
 #include "rx8010.h"
 #include "lcd_ili9341.h"
 #include "can_tja1050.h"
-#include "icm20608.h"        /* 六轴姿态：I2C2 PB10/PB11 */
 
 #define CLI_ECHO        0U    /* 1 = 回显输入字符 */
-#define CLI_ARG_MAX     6U
+/* 6 → 8：lcd rect x y w h [颜色] 是 7 段参数，原上限 6 让"取色"分支永远进不去
+   （help 里却写着 [色]，照传还会被截断）。 */
+#define CLI_ARG_MAX     8U
 #define CLI_READ_CHUNK  32U   /* 每次最多吃这么多字节，别把主循环饿住 */
 
 typedef struct
@@ -59,7 +57,6 @@ typedef struct
 
 static void Cmd_Help(int argc, char **argv);
 static void Cmd_Stat(int argc, char **argv);
-static void Cmd_Fp(int argc, char **argv);
 static void Cmd_Role(int argc, char **argv);
 static void Cmd_Adc(int argc, char **argv);
 static void Cmd_Sensor(int argc, char **argv);
@@ -75,17 +72,14 @@ static void Cmd_Beep(int argc, char **argv);
 static void Cmd_Led(int argc, char **argv);
 static void Cmd_Pwm(int argc, char **argv);
 static void Cmd_Flash(int argc, char **argv);
-static void Cmd_Eth(int argc, char **argv);
 static void Cmd_Rtc(int argc, char **argv);
 static void Cmd_Lcd(int argc, char **argv);
 static void Cmd_Can(int argc, char **argv);
 static void Cmd_I2c(int argc, char **argv);
 static void Cmd_Link(int argc, char **argv);
-static void Cmd_Imu(int argc, char **argv);
 
 /* B 类外设的探测结果缓存（-1 未探测 / 0 认到） */
 static int flash_probe(void);
-static int eth_probe(void);
 static int rtc_probe(void);
 static int lcd_probe(void);
 static int can_probe(void);
@@ -104,20 +98,17 @@ static const cli_cmd_t s_cmds[] =
   {"mqtt",   Cmd_Cell,   "mqtt status；mqtt pub <json>（同上，取自官方命令名）"},
   {"json",   Cmd_Json,   "json：组一条采集报文看格式"},
   {"selftest", Cmd_SelfTest, "selftest 跑全部自检；selftest <模块>"},
-  {"fp",     Cmd_Fp,     "fp 读参数；fp set <id> 改设备号并保存"},
   {"rfid",   Cmd_Rfid,   "打印当前卡 UID（读轮询缓存）"},
   {"rfidread", Cmd_RfidRead, "rfidread [块0-63] 认证读一块（KEY=FFFFFF）"},
   {"beep",   Cmd_Beep,   "响两声"},
   {"led",    Cmd_Led,    "led <1-3> 翻转对应 LED"},
   {"pwm",    Cmd_Pwm,    "pwm 读亮度；pwm <0-100> 设 PA0 占空比"},
   {"flash",  Cmd_Flash,  "flash info；read <16进制地址> <长度>；write <地址> <16进制字节>；erase <地址>"},
-  {"eth",    Cmd_Eth,    "eth info；eth reg <16进制地址> 读通用寄存器"},
   {"rtc",    Cmd_Rtc,    "rtc 读时间；rtc set yy-mm-dd hh:mm:ss 写"},
   {"lcd",    Cmd_Lcd,    "lcd test；lcd clear；lcd rect <x> <y> <w> <h> [色]"},
   {"can",    Cmd_Can,    "can 状态；can send <16进制id> <16进制字节>；can recv"},
   {"i2c",    Cmd_I2c,    "i2c 扫描；i2c read <地址> <寄存器>；i2c write <地址> <寄存器> <值>"},
-  {"link",   Cmd_Link,   "link 状态；link select <wifi|ble|lora|zigbee|4g|nb>；link send <模块> <文本>"},
-  {"imu",    Cmd_Imu,    "imu 读加速度/角速度；imu raw；imu set <采样周期ms>"},
+  {"link",   Cmd_Link,   "link 看当前链路与宏值；link send <模块> <文本>；link selftest"},
 };
 
 #define CLI_CMD_COUNT  (sizeof(s_cmds) / sizeof(s_cmds[0]))
@@ -125,6 +116,12 @@ static const cli_cmd_t s_cmds[] =
 static char     s_line[CLI_LINE_MAX];
 static uint16_t s_len;
 static uint8_t  s_overflow;   /* 本行超长：丢弃到换行为止 */
+
+/* 一圈只执行一条命令：以前把 32B 里所有 '\n' 都当场跑完，粘贴两行
+   "flash erase"（各 ~0.9s）就会在 CLi_Task 里连续阻塞 ~1.8s，顶穿 TPL5010 1s。
+   没消化的字节先压在这里，下一圈按原顺序接着解析，命令不丢。 */
+static char     s_pend[CLI_READ_CHUNK];
+static uint16_t s_pend_len;
 
 /* ==================== 小工具 ==================== */
 
@@ -182,15 +179,13 @@ static void Cmd_Help(int argc, char **argv)
 
 static void Cmd_Stat(int argc, char **argv)
 {
-  const fp_params_t *p = FlashParam_Get();
   const sensor_data_t *d = Sensor_Data();
 
   (void)argc;
   (void)argv;
 
-  printf("[CLI] role=%s uptime=%lus fp_id=%u period=%ums\r\n",
-         Role_Name(), (unsigned long)(Board_Millis() / 1000U),
-         (unsigned)p->device_id, (unsigned)p->report_ms);
+  printf("[CLI] role=%s uptime=%lus\r\n",
+         Role_Name(), (unsigned long)(Board_Millis() / 1000U));
   printf("[CLI] lora=%s cell=%s rs485_owner=%u modbus=%s\r\n",
          LoRa_StateStr(), Cell_StateStr(),
          (unsigned)Rs485Bus_Owner(),
@@ -202,8 +197,13 @@ static void Cmd_Stat(int argc, char **argv)
          (unsigned)Adc_Sensor_Mv(ADC_IDX_KEY));
   if (d != NULL)
   {
-    printf("[CLI] air temp=%.1f hum=%.1f valid=0x%02X\r\n",
-           (double)d->temp_c, (double)d->humi_pct, (unsigned)d->valid_mask);
+    char t[8];
+    char h[8];
+
+    Board_FmtFixed1(t, (uint16_t)sizeof(t), d->temp_c);
+    Board_FmtFixed1(h, (uint16_t)sizeof(h), d->humi_pct);
+    printf("[CLI] air temp=%s hum=%s valid=0x%02X\r\n",
+           t, h, (unsigned)d->valid_mask);
   }
   printf("[CLI] relay DI=0x%X DO=0x%X valid=%s\r\n",
          (unsigned)Sensor_RelayDI(), (unsigned)Sensor_RelayDO(),
@@ -249,12 +249,14 @@ static void Cmd_Sensor(int argc, char **argv)
     printf("[CLI] sensor: not ready\r\n");
     return;
   }
-  printf("[CLI] sensor t=%.1fC h=%.1f%% lux=%lu smoke=%uppm\r\n",
-         (double)d->temp_c, (double)d->humi_pct,
-         (unsigned long)d->lux, (unsigned)d->smoke_ppm);
-  printf("[CLI] sensor co2=%u o2=%.1f%% press=%.1f pm25=%u pm10=%u\r\n",
-         (unsigned)d->co2_ppm, (double)d->o2_pct, (double)d->pressure,
-         (unsigned)d->pm25, (unsigned)d->pm10);
+  {
+    char t[12];
+    char h[12];
+    Board_FmtFixed1(t, (uint16_t)sizeof(t), d->temp_c);
+    Board_FmtFixed1(h, (uint16_t)sizeof(h), d->humi_pct);
+    printf("[CLI] sensor t=%sC h=%s%% lux=%lu smoke=%uppm\r\n",
+           t, h, (unsigned long)d->lux, (unsigned)d->smoke_ppm);
+  }
   printf("[CLI] sensor valid=0x%02X age=%lums relay DI=0x%X DO=0x%X\r\n",
          (unsigned)d->valid_mask,
          (unsigned long)(Board_Millis() - d->timestamp_ms),
@@ -458,8 +460,8 @@ static void Cmd_Json(int argc, char **argv)
 
   if (d != NULL)
   {
-    (void)snprintf(temp, sizeof(temp), "%.1f", (double)d->temp_c);
-    (void)snprintf(hum, sizeof(hum), "%.1f", (double)d->humi_pct);
+    Board_FmtFixed1(temp, (uint16_t)sizeof(temp), d->temp_c);
+    Board_FmtFixed1(hum, (uint16_t)sizeof(hum), d->humi_pct);
   }
   else
   {
@@ -509,10 +511,6 @@ static void Cmd_SelfTest(int argc, char **argv)
   {
     r = flash_probe();
   }
-  else if ((argc >= 2) && (cli_ieq(argv[1], "eth") == 1U))
-  {
-    r = eth_probe();
-  }
   else if ((argc >= 2) && (cli_ieq(argv[1], "rtc") == 1U))
   {
     r = rtc_probe();
@@ -530,47 +528,12 @@ static void Cmd_SelfTest(int argc, char **argv)
     I2C2_Init();
     r = (I2C2_Scan(0, 0U) > 0U) ? 0 : -1;
   }
-  else if ((argc >= 2) && (cli_ieq(argv[1], "imu") == 1U))
-  {
-    r = Icm_SelfTest();
-  }
   else
   {
     r = Role_SelfTest();
   }
 
   printf("[CLI] selftest %s (%d)\r\n", (r == 0) ? "PASS" : "FAIL", r);
-}
-
-static void Cmd_Fp(int argc, char **argv)
-{
-  fp_params_t t;
-  int32_t id;
-  uint8_t ok;
-
-  if (argc == 1)
-  {
-    FlashParam_Print();
-    return;
-  }
-
-  if ((argc == 3) && (cli_ieq(argv[1], "set") == 1U))
-  {
-    id = cli_to_int(argv[2], 65535);
-    if ((id < 1) || (id > 65535))
-    {
-      printf("[CLI] usage: fp set <1-65535>\r\n");
-      return;
-    }
-
-    t = *FlashParam_Get();
-    t.device_id = (uint16_t)id;
-    ok = FlashParam_Set(&t);
-    printf("[CLI] fp set id=%ld %s\r\n", (long)id, (ok != 0U) ? "ok" : "FAIL");
-    return;
-  }
-
-  printf("[CLI] usage: fp  |  fp set <1-65535>\r\n");
 }
 
 static void Cmd_Rfid(int argc, char **argv)
@@ -698,7 +661,6 @@ static void Cmd_Pwm(int argc, char **argv)
 /* 这几个芯片不一定焊了、也可能坏了：命令第一次用到才探测，结果缓存下来，
    坏片不会每次调用都重走初始化（LCD 初始化本身就有 300 多毫秒延时）。 */
 static int8_t s_flash_ok = -1;
-static int8_t s_eth_ok   = -1;
 static int8_t s_rtc_ok   = -1;
 static int8_t s_lcd_ok   = -1;
 static int8_t s_can_ok   = -1;
@@ -784,15 +746,6 @@ static int flash_probe(void)
     s_flash_ok = (W25Q16_Init() == 0) ? 0 : -1;
   }
   return (int)s_flash_ok;
-}
-
-static int eth_probe(void)
-{
-  if (s_eth_ok < 0)
-  {
-    s_eth_ok = (W5500_Init() == 0) ? 0 : -1;
-  }
-  return (int)s_eth_ok;
 }
 
 static int rtc_probe(void)
@@ -914,40 +867,6 @@ static void Cmd_Flash(int argc, char **argv)
   printf("[FLASH] W25Q16 %s JEDEC=%06lX size=2MB\r\n",
          (flash_probe() == 0) ? "OK" : "NOT FOUND",
          (unsigned long)W25Q16_JedecId());
-}
-
-static void Cmd_Eth(int argc, char **argv)
-{
-  int32_t addr;
-
-  if ((argc == 3) && (cli_ieq(argv[1], "reg") == 1U))
-  {
-    addr = cli_to_hex(argv[2], 0xFFFF);
-    if (addr < 0)
-    {
-      printf("[CLI] usage: eth reg <16进制地址>\r\n");
-      return;
-    }
-    if (eth_probe() != 0)
-    {
-      printf("[ETH] chip not found\r\n");
-      return;
-    }
-    printf("[ETH] common[0x%04lX]=0x%02X\r\n", (unsigned long)addr,
-           (unsigned)W5500_Read8((uint16_t)addr, W5500_BSB_COMMON));
-    return;
-  }
-
-  if (eth_probe() == 0)
-  {
-    printf("[ETH] W5500 OK VERSIONR=0x%02X PHYCFGR=0x%02X\r\n",
-           (unsigned)W5500_Version(),
-           (unsigned)W5500_Read8(0x002Eu, W5500_BSB_COMMON));
-  }
-  else
-  {
-    printf("[ETH] W5500 not found (VERSIONR=0x%02X)\r\n", (unsigned)W5500_Version());
-  }
 }
 
 static void Cmd_Rtc(int argc, char **argv)
@@ -1199,88 +1118,9 @@ static void Cmd_I2c(int argc, char **argv)
   * 参    数：label 标签；v 数值
   * 返 回 值：无
   */
-static void cli_print_f3(const char *label, float v)
-{
-  int32_t m = (int32_t)(v * 1000.0f);
-  int32_t a = (m < 0) ? -m : m;
-
-  printf("%s=%s%ld.%03ld ", label, (m < 0) ? "-" : "",
-         (long)(a / 1000), (long)(a % 1000));
-}
-
-static void Cmd_Imu(int argc, char **argv)
-{
-  ICM20608_Data d;
-
-  if ((argc >= 3) && (cli_ieq(argv[1], "set") == 1U))
-  {
-    int32_t ms = cli_to_int(argv[2], 1000);
-
-    if (ms < 2)
-    {
-      printf("[CLI] usage: imu set <2-1000>\r\n");
-      return;
-    }
-    Icm_SetSampleMs((uint16_t)ms);
-    printf("[IMU] sample=%ldms\r\n", (long)ms);
-    return;
-  }
-
-  if (!Icm_Ready())
-  {
-    printf("[IMU] %s %s\r\n", Icm_StateStr(), Icm_Info());
-    return;
-  }
-
-  if ((argc >= 2) && (cli_ieq(argv[1], "raw") == 1U))
-  {
-    (void)Icm_SampleNow();
-    if (!Icm_Read(&d))
-    {
-      printf("[IMU] no sample\r\n");
-      return;
-    }
-    printf("[IMU] raw a=%d,%d,%d g=%d,%d,%d t=%d id=0x%02X\r\n",
-           (int)d.ax, (int)d.ay, (int)d.az,
-           (int)d.gx, (int)d.gy, (int)d.gz, (int)d.temp_raw,
-           (unsigned)Icm_WhoAmI());
-    return;
-  }
-
-  (void)Icm_SampleNow();
-  if (!Icm_Read(&d))
-  {
-    printf("[IMU] no sample\r\n");
-    return;
-  }
-  printf("[IMU] ");
-  cli_print_f3("ax", d.ax_g);
-  cli_print_f3("ay", d.ay_g);
-  cli_print_f3("az", d.az_g);
-  printf("\r\n[IMU] ");
-  cli_print_f3("gx", d.gx_dps);
-  cli_print_f3("gy", d.gy_dps);
-  cli_print_f3("gz", d.gz_dps);
-  printf("\r\n[IMU] ");
-  cli_print_f3("temp", d.temp_c);
-  printf("id=0x%02X state=%s\r\n", (unsigned)Icm_WhoAmI(), Icm_StateStr());
-}
-
 static void Cmd_Link(int argc, char **argv)
 {
   rl_mod_t m = RL_MOD_NONE;
-
-  if ((argc >= 3) && (cli_ieq(argv[1], "select") == 1U))
-  {
-    if (RadioLink_ParseMod(argv[2], &m) == false)
-    {
-      printf("[CLI] usage: link select <wifi|ble|lora|zigbee|4g|nb>\r\n");
-      return;
-    }
-    printf("[LINK] select %s -> %s\r\n", RadioLink_ModName(m),
-           cli_bool(RadioLink_Select(m)));
-    return;
-  }
 
   if ((argc >= 4) && (cli_ieq(argv[1], "send") == 1U))
   {
@@ -1362,6 +1202,7 @@ void Cli_Init(void)
 {
   s_len = 0U;
   s_overflow = 0U;
+  s_pend_len = 0U;
   printf("[CLI] ready, %u cmds, type 'help'\r\n",
          (unsigned)CLI_CMD_COUNT);
 }
@@ -1373,16 +1214,26 @@ void Cli_Task(void)
   uint16_t i;
   uint8_t c;
 
-  n = Uart_Available(UART_Debug);
-  if (n == 0U)
+  if (s_pend_len > 0U)
   {
-    return;
+    /* 先消化上一圈剩下的字节 */
+    n = s_pend_len;
+    memcpy(buf, s_pend, n);
+    s_pend_len = 0U;
   }
-  if (n > (uint16_t)sizeof(buf))
+  else
   {
-    n = (uint16_t)sizeof(buf);
+    n = Uart_Available(UART_Debug);
+    if (n == 0U)
+    {
+      return;
+    }
+    if (n > (uint16_t)sizeof(buf))
+    {
+      n = (uint16_t)sizeof(buf);
+    }
+    n = Uart_Read(UART_Debug, buf, n);
   }
-  n = Uart_Read(UART_Debug, buf, n);
 
   for (i = 0U; i < n; i++)
   {
@@ -1406,9 +1257,20 @@ void Cli_Task(void)
       }
       else if (s_len > 0U)
       {
+        uint16_t rest;
+
         s_line[s_len] = '\0';
         Cli_Exec(s_line);
         s_len = 0U;
+
+        /* 一条命令已跑完：剩下的字节（最多 CLI_READ_CHUNK-1）留到下一圈 */
+        rest = (uint16_t)(n - (i + 1U));
+        if (rest > 0U)
+        {
+          memcpy(s_pend, &buf[i + 1U], rest);
+          s_pend_len = rest;
+        }
+        return;
       }
       continue;
     }

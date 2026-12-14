@@ -1,0 +1,231 @@
+
+===== 1 浮点格式化 %f/%e/%g  (10) =====
+Application\App\Cli\cli.c:205: printf("[CLI] air temp=%.1f hum=%.1f valid=0x%02X\r\n",
+Application\App\Cli\cli.c:252: printf("[CLI] sensor t=%.1fC h=%.1f%% lux=%lu smoke=%uppm\r\n",
+Application\App\Cli\cli.c:255: printf("[CLI] sensor co2=%u o2=%.1f%% press=%.1f pm25=%u pm10=%u\r\n",
+Application\App\Cli\cli.c:461: (void)snprintf(temp, sizeof(temp), "%.1f", (double)d->temp_c);
+Application\App\Cli\cli.c:462: (void)snprintf(hum, sizeof(hum), "%.1f", (double)d->humi_pct);
+Application\App\Role\role.c:78: (void)snprintf(temp, sizeof(temp), "%.1f", (double)d->temp_c);
+Application\App\Role\role.c:79: (void)snprintf(hum, sizeof(hum), "%.1f", (double)d->humi_pct);
+Application\App\Role\role.c:182: printf("[ROLE] sensor valid=0x%02X temp=%.1f hum=%.1f relayDI=0x%X relayDO=0x%X\r\n",
+Application\BSP\IMU\icm20608.h:16: *       定点格式化，源码里禁止 printf("%f")。
+Application\BSP\Sensor\sensor.c:269: SENSOR_PRINTF("sensor: air %.1fC %.1f%%RH\r\n",
+
+===== 2 阻塞延时 HAL_Delay/Delay_Ms/Delay_Us  (48) =====
+Application\App\Role\role.c:308: 官方中间 delay_ms(150)；我们靠队列 + MOTOR_CMD_GAP_MS 节流，不阻塞。
+Application\BSP\Adc_Key\adc_key.c:7: * 消抖策略（官方 delay_ms(50) 再采一次，这里改成非阻塞）：
+Application\BSP\Adc_Key\adc_key.h:11: * 非阻塞消抖（官方是 delay_ms(50) 再采一次，这里不能真延时）：
+Application\BSP\Adc_Knob\Adc_Knob.c:41: /* 二次采样间隔：例程命中区间后 delay_ms(50) 再采一次（adc_key.c:72、83、94、105）。
+Application\BSP\Adc_Knob\Adc_Knob.c:158: *           `delay_ms(50); 再采一次; 仍在同一区间才 return 键码`：
+Application\BSP\Board\board_module.c:62: Delay_Ms(width_ms);
+Application\BSP\Board\board.c:158: void Delay_Us(uint32_t us)
+Application\BSP\Board\board.c:182: void Delay_Ms(uint32_t ms)
+Application\BSP\Board\board.c:188: Delay_Us(chunk * 1000U);
+Application\BSP\Board\board.c:270: Delay_Us(10U);
+Application\BSP\Board\board.h:45: void Delay_Ms(uint32_t ms);
+Application\BSP\Board\board.h:46: void Delay_Us(uint32_t us);
+Application\BSP\Ethernet_W5500\w5500.c:40: Delay_Us(1);
+Application\BSP\Ethernet_W5500\w5500.c:43: Delay_Us(1);
+Application\BSP\Ethernet_W5500\w5500.c:73: Delay_Ms(2);
+Application\BSP\Ethernet_W5500\w5500.c:75: Delay_Ms(60);
+Application\BSP\Flash_W25Q16\w25q16.c:44: Delay_Us(1);
+Application\BSP\Flash_W25Q16\w25q16.c:47: Delay_Us(1);
+Application\BSP\Flash_W25Q16\w25q16.c:96: Delay_Us(10);
+Application\BSP\I2C2\i2c2_bus.c:22: Delay_Us(5);
+Application\BSP\IMU\icm20608.c:342: Delay_Ms(ICM_RESET_WAIT_MS);
+Application\BSP\LCD\lcd_ili9341.c:107: Delay_Ms(100);
+Application\BSP\LCD\lcd_ili9341.c:109: Delay_Ms(100);
+Application\BSP\LCD\lcd_ili9341.c:111: Delay_Ms(100);
+Application\BSP\LCD\lcd_ili9341.c:116: Delay_Ms(120);
+Application\BSP\LCD\lcd_ili9341.c:167: Delay_Ms(20);
+Application\BSP\Motor\servo_motor.c:10: *   函数里都带 delay_ms(80~120)，会把 Modbus 轮询一起卡住；而且按键/平台
+Application\BSP\Motor\servo_motor.c:698: /* 官方急停发完不等应答（delay_ms(80) 后继续），这里也立即释放总线，
+Application\BSP\RC522\rc522.c:82: Delay_Us(RC522_SPI_DELAY_US);
+Application\BSP\RC522\rc522.c:85: Delay_Us(RC522_SPI_DELAY_US);
+Application\BSP\RC522\rc522.c:88: Delay_Us(RC522_SPI_DELAY_US);
+Application\BSP\RC522\rc522.c:104: Delay_Us(RC522_SPI_DELAY_US);
+Application\BSP\RC522\rc522.c:110: Delay_Us(RC522_SPI_DELAY_US);
+Application\BSP\RC522\rc522.c:113: Delay_Us(RC522_SPI_DELAY_US);
+Application\BSP\RC522\rc522.c:172: Delay_Us(1U);
+Application\BSP\RC522\rc522.c:174: Delay_Us(1U);
+Application\BSP\RC522\rc522.c:176: Delay_Us(1U);
+Application\BSP\RC522\rc522.c:189: Delay_Us(1U);
+Application\BSP\RC522\rc522.c:211: Delay_Us(2U);
+Application\BSP\RC522\rc522.c:447: Delay_Ms(1U);                               /* 等它把 4 个字发送完 */
+Application\BSP\RC522\rc522.c:503: Delay_Ms(5U);    /* 模块上电稳定时间 */
+Application\BSP\Sensor\sensor.c:10: *   官方是「发一帧 → delay_ms(300) 死等 → 解析」的阻塞轮询；
+Application\BSP\Sensor\sensor.c:17: *   本文件里没有 delay_ms()，任一从站掉线只增加自己的错误计数，
+Application\BSP\Sensor\sensor.h:25: *   官方每个传感器都是「发帧 → delay_ms(300) 死等 → 解析」，这里全部交给
+Application\Middle\Cell\ec600m.c:7: *   但官方是「发一条 → delay_ms(100) → strstr 找 OK → 找不到 while 重试 50 次」的
+Application\Middle\LoRa\lora.c:220: /* 官方用 delay_ms(600) 隔开；这里用定时器，主循环不被占住 */
+Application\Middle\LoRa\lora.c:883: *      发; delay_ms(100); memcmp(回显, 命令) } —— 同步阻塞、最长 10s。
+Application\Middle\Radio\WiFi\esp12.c:1634: *   while 等 + delay_ms(1)：一条 CWJAP 就能卡 5s，看门狗（TPL5010 约 1s）会复位整板。
+
+===== 3 while 循环  (59) =====
+Application\App\Cli\cli.c:133: while ((*a != '\0') && (*b != '\0'))
+Application\App\Cli\cli.c:741: while ((*s != '\0') && (n < max))
+Application\App\Cli\cli.c:1107: while (got < 4U)
+Application\App\Cli\cli.c:1318: while (*p != '\0')
+Application\App\Cli\cli.c:1320: while ((*p == ' ') || (*p == '\t'))
+Application\App\Cli\cli.c:1334: while ((*p != '\0') && (*p != ' ') && (*p != '\t'))
+Application\BSP\Board\board.c:112: while((DWT->CYCCNT - start) < cycles)
+Application\BSP\Board\board.c:164: while(us > 0U)
+Application\BSP\Board\board.c:184: while(ms > 0U)
+Application\BSP\CAN\can_tja1050.c:37: while ((CAN1->MSR & CAN_MSR_INAK) == 0)
+Application\BSP\CAN\can_tja1050.c:57: while (CAN1->MSR & CAN_MSR_INAK)
+Application\BSP\Flash_W25Q16\w25q16.c:69: while (spi_xfer(0xFFu) & 0x01u)
+Application\BSP\IMU\icm20608.c:135: } while ((ip > 0) && (n < 8u));
+Application\BSP\IMU\icm20608.c:141: while (n > 0u)
+Application\BSP\RC522\rc522.c:9: *   4. 复位等待加超时：原例程是 `while (ReadRawRC(CommandReg) & 0x10);`，
+Application\BSP\RC522\rc522.c:28: #define RC522_LOG(...)   do { } while (0)
+Application\BSP\RC522\rc522.c:181: while ((ReadRawRC(RC522_REG_COMMAND) & 0x10U) != 0U)
+Application\BSP\RC522\rc522.c:267: } while ((retry != 0U) && ((irq_now & 0x01U) == 0U) && ((irq_now & wait_for) == 0U));
+Application\BSP\RC522\rc522.c:411: } while ((n != 0U) && ((i & 0x04U) == 0U));
+Application\BSP\Sensor\sensor.c:546: while (s_mask_active && !s_wr_busy)
+Application\Middle\Cell\ec600m.c:467: while (i < src_len)
+Application\Middle\Cell\ec600m.c:537: while ((*p == ',') || (*p == ' '))
+Application\Middle\Cell\ec600m.c:547: while ((*p == ',') || (*p == ' '))
+Application\Middle\Cell\ec600m.c:587: while (rounds < 4U)
+Application\Middle\Json\json_util.c:71: while ((*end == ' ') || (*end == '\t') || (*end == '\r') || (*end == '\n'))
+Application\Middle\Json\json_util.c:139: } while (whole != 0U);
+Application\Middle\Json\json_util.c:140: while (dn > 0U)
+Application\Middle\Json\json_util.c:153: while ((last > 0) && (fd[last] == '0'))
+Application\Middle\Json\json_util.c:187: } while (v != 0U);
+Application\Middle\Json\json_util.c:189: while (n > 0U)
+Application\Middle\Json\json_util.c:1166: } while (0)
+Application\Middle\LoRa\lora.c:305: while ((n > 0U) && (out[n - 1U] == ' '))
+Application\Middle\LoRa\lora.c:463: while ((loops < LORA_RX_LOOP_MAX) && (Uart_Available(LORA_UART_CH) > 0U))
+Application\Middle\LoRa\lora.c:882: *   1. 官方 send_command_and_receive_response()：while(100) { 清缓冲;
+Application\Middle\ML307\ml307.c:641: while ((n = Uart_Read(ML307_UART_CH, buf, (uint16_t)sizeof(buf))) > 0U)
+Application\Middle\Modbus\rs485_bus.c:66: while (Uart_Available(UART_RS485) > 0)
+Application\Middle\Radio\BLE\ble.c:184: while ((Uart_Available(BLE_UART_CH) > 0U) && (rounds < 64U))
+Application\Middle\Radio\NB\bc260y.c:417: while (n < maxn)
+Application\Middle\Radio\NB\bc260y.c:419: while ((*p == ' ') || (*p == ','))
+Application\Middle\Radio\NB\bc260y.c:433: while ((*p != '\0') && (*p != ','))
+Application\Middle\Radio\NB\bc260y.c:460: while (i < src_len)
+Application\Middle\Radio\NB\bc260y.c:526: while (*p == ' ')
+Application\Middle\Radio\NB\bc260y.c:533: while ((*p == ' ') || ((*p >= '0') && (*p <= '9')))
+Application\Middle\Radio\NB\bc260y.c:540: while (*p == ' ')
+Application\Middle\Radio\NB\bc260y.c:860: while (rounds < 4U)
+Application\Middle\Radio\WiFi\esp12.c:189: while ((s[i] != '\0') && (i < (uint16_t)(ESP12_INFO_MAX - 1U)))
+Application\Middle\Radio\WiFi\esp12.c:420: while ((*p >= '0') && (*p <= '9') && (v < 100000U))
+Application\Middle\Radio\WiFi\esp12.c:442: while ((*p >= '0') && (*p <= '9') && (v < 100000U))
+Application\Middle\Radio\WiFi\esp12.c:545: while ((*p >= '0') && (*p <= '9'))
+Application\Middle\Radio\WiFi\esp12.c:740: while ((n > 0U) && ((buf[0] == '\r') || (buf[0] == '\n') || (buf[0] == ' ')))
+Application\Middle\Radio\ZigBee\zigbee.c:1128: #define ZG_CHECK(cond, code)   do { if (!(cond)) { return (code); } } while (0)
+Core\Src\main.c:362: while (1)
+Core\Src\main.c:508: while (1)
+Core\Src\stm32f1xx_it.c:85: while (1)
+Core\Src\stm32f1xx_it.c:99: while (1)
+Core\Src\stm32f1xx_it.c:114: while (1)
+Core\Src\stm32f1xx_it.c:129: while (1)
+Core\Src\stm32f1xx_it.c:144: while (1)
+Core\Src\syscalls.c:64: while (1) {}    /* Make sure we hang here */
+
+===== 4 非安全字符串 sprintf/strcpy/strcat  (9) =====
+Application\Middle\Json\json_util.c:1455: *                 ← 官方 node/main.c:302-313 sprintf("\"Temp\":\"%s\",...")；
+Application\Middle\Radio\BLE\ble.c:165: (void)strcpy(s_info, "at done");
+Application\Middle\Radio\BLE\ble.c:206: (void)strcpy(s_info, "booting");
+Application\Middle\Radio\BLE\ble.c:226: (void)strcpy(s_info, "wake sent");
+Application\Middle\Radio\BLE\ble.c:235: (void)strcpy(s_info, "ready");
+Application\Middle\Radio\BLE\ble.c:295: (void)strcpy(s_info, "not ready");
+Application\Middle\Radio\BLE\ble.c:317: (void)strcpy(s_info, "rewake");
+Application\Middle\Radio\BLE\ble.c:340: (void)strcpy(s_at_cmd, cmd);
+Application\Middle\Radio\BLE\ble.c:362: (void)strcpy(s_info, "wake str too short");
+
+===== 5 malloc/free  (2) =====
+Application\Middle\Json\json_util.c:1069: void *p = malloc(size);
+Application\Middle\Json\json_util.c:1083: free(p);
+
+===== 6 递归嫌疑（函数调自身名）  (91) =====
+Application\App\Role\role.c:198: if (r != 0) { failed = 1; }
+Application\App\Role\role.c:202: if (r != 0) { failed = 2; }
+Application\App\Role\role.c:206: if (r != 0) { failed = 3; }
+Application\App\Role\role.c:210: if (r != 0) { failed = 4; }
+Application\App\Role\role.c:214: if (r != 0) { failed = 5; }
+Application\App\Role\role.c:392: if (r != 0) { failed = 1; }
+Application\App\Role\role.c:396: if (r != 0) { failed = 2; }
+Application\App\Role\role.c:400: if (r != 0) { failed = 3; }
+Application\App\Role\role.c:666: if (r != 0) { failed = 1; }
+Application\App\Role\role.c:670: if (r != 0) { failed = 2; }
+Application\App\Role\role.c:674: if (r != 0) { failed = 3; }
+Application\BSP\Adc_Key\adc_key.c:130: adc_key_t AdcKey_FromMv(uint16_t mv) { (void)mv; return ADC_KEY_NONE; }
+Application\BSP\Adc_Key\adc_key.c:131: const char *AdcKey_Str(adc_key_t key) { (void)key; return "NONE"; }
+Application\BSP\Adc_Key\adc_key.c:132: void AdcKey_Init(void) { }
+Application\BSP\Adc_Key\adc_key.c:133: void AdcKey_Task(void) { }
+Application\BSP\Adc_Key\adc_key.c:134: adc_key_t AdcKey_Get(void) { return ADC_KEY_NONE; }
+Application\BSP\Adc_Key\adc_key.c:135: adc_key_t AdcKey_Peek(void) { return ADC_KEY_NONE; }
+Application\BSP\Adc_Sensor\adc_sensor.c:218: if (adc_raw_to_mv(0) != 0U)                        { return 1; }
+Application\BSP\Adc_Sensor\adc_sensor.c:219: if (adc_raw_to_mv(ADC_SENSOR_FULL) > ADC_SENSOR_VREF_MV) { return 1; }
+Application\BSP\Adc_Sensor\adc_sensor.c:220: if (adc_raw_to_mv(2048) < 1640U || adc_raw_to_mv(2048) > 1660U) { return 1; }
+Application\BSP\Adc_Sensor\adc_sensor.c:223: if (adc_mv_to_lux(0) != 0U)                        { return 2; }
+Application\BSP\Adc_Sensor\adc_sensor.c:225: if (adc_mv_to_lux(3300) < 197000U || adc_mv_to_lux(3300) > 199000U) { return 3; }
+Application\BSP\Adc_Sensor\adc_sensor.c:227: if (adc_mv_to_lux(5000) != ADC_SENSOR_LUX_MAX)     { return 4; }
+Application\BSP\Adc_Sensor\adc_sensor.c:230: if (adc_mv_to_smoke(640) != 0U)                    { return 5; }
+Application\BSP\Adc_Sensor\adc_sensor.c:232: if (adc_mv_to_smoke(3200) != ADC_SENSOR_SMOKE_MAX) { return 6; }
+Application\BSP\Adc_Sensor\adc_sensor.c:234: if (adc_mv_to_smoke(4000) != ADC_SENSOR_SMOKE_MAX) { return 7; }
+Application\BSP\Adc_Sensor\adc_sensor.c:235: if (adc_mv_to_smoke(0) != 0U)                      { return 7; }
+Application\BSP\Adc_Sensor\adc_sensor.c:242: void Adc_Sensor_Init(void) { }
+Application\BSP\Adc_Sensor\adc_sensor.c:243: void Adc_Sensor_Task(void) { }
+Application\BSP\Adc_Sensor\adc_sensor.c:244: uint16_t Adc_Sensor_Raw(uint8_t idx) { (void)idx; return 0; }
+Application\BSP\Adc_Sensor\adc_sensor.c:245: uint16_t Adc_Sensor_Mv(uint8_t idx) { (void)idx; return 0; }
+Application\BSP\Adc_Sensor\adc_sensor.c:246: uint32_t Adc_Sensor_Lux(void) { return 0; }
+Application\BSP\Adc_Sensor\adc_sensor.c:247: uint16_t Adc_Sensor_SmokePpm(void) { return 0; }
+Application\BSP\Adc_Sensor\adc_sensor.c:248: int Adc_Sensor_SelfTest(void) { return 0; }
+Application\BSP\Buzzer\buzzer.c:38: if (s_inited == 0U) { return; }
+Application\BSP\Buzzer\buzzer.c:50: if (s_inited == 0U) { return; }
+Application\BSP\Buzzer\buzzer.c:62: if (s_inited == 0U) { return; }
+Application\BSP\Buzzer\buzzer.c:84: if (s_inited == 0U) { return; }
+Application\BSP\Buzzer\buzzer.c:105: if ((s_inited == 0U) || (s_beep.phase == 0U)) { return; }
+Application\BSP\Buzzer\buzzer.c:108: if (!Timer_Timeout(&s_beep.t0, period)) { return; }
+Application\BSP\FlashParam\flash_param.c:282: if (t_dec < 0) { t_dec = -t_dec; }
+Application\BSP\FlashParam\flash_param.c:283: if (h_dec < 0) { h_dec = -h_dec; }
+Application\BSP\Motor\servo_motor.c:1124: void ServoMotor_Init(void) { }
+Application\BSP\Motor\servo_motor.c:1125: void ServoMotor_Task(void) { }
+Application\BSP\Motor\servo_motor.c:1126: bool ServoMotor_SetMode(uint8_t mode) { (void)mode; return false; }
+Application\BSP\Motor\servo_motor.c:1127: bool ServoMotor_Enable(bool en) { (void)en; return false; }
+Application\BSP\Motor\servo_motor.c:1128: bool ServoMotor_Stop(void) { return false; }
+Application\BSP\Motor\servo_motor.c:1129: bool ServoMotor_Home(void) { return false; }
+Application\BSP\Motor\servo_motor.c:1130: bool ServoMotor_SetZero(void) { return false; }
+Application\BSP\Motor\servo_motor.c:1144: bool ServoMotor_MoveAbs(int32_t coord) { (void)coord; return false; }
+Application\BSP\Motor\servo_motor.c:1152: bool ServoMotor_HandleValue(const char *value) { (void)value; return false; }
+Application\BSP\Motor\servo_motor.c:1153: motor_stat_t ServoMotor_Status(void) { return MOTOR_STAT_HOME; }
+Application\BSP\Motor\servo_motor.c:1154: int32_t ServoMotor_Position(void) { return 0; }
+Application\BSP\Motor\servo_motor.c:1155: bool ServoMotor_Busy(void) { return false; }
+Application\BSP\Motor\servo_motor.c:1156: const char *ServoMotor_StatusStr(void) { return "0"; }
+Application\BSP\Motor\servo_motor.c:1159: if (tx != NULL)  { *tx = 0U; }
+Application\BSP\Motor\servo_motor.c:1160: if (ack != NULL) { *ack = 0U; }
+Application\BSP\Motor\servo_motor.c:1161: if (err != NULL) { *err = 0U; }
+Application\BSP\Motor\servo_motor.c:1163: int ServoMotor_SelfTest(void) { return 0; }
+Application\Middle\Json\json_util.c:1161: if (!(cond)) {                                                         \
+Application\Middle\Modbus\modbus_rtu.c:292: if (ok)  { *ok = 0; }
+Application\Middle\Modbus\modbus_rtu.c:293: if (err) { *err = 0; }
+Application\Middle\Modbus\modbus_rtu.c:296: if (ok)  { *ok = s_dev_ok[dev_idx]; }
+Application\Middle\Modbus\modbus_rtu.c:297: if (err) { *err = s_dev_err[dev_idx]; }
+Application\Middle\Modbus\modbus_rtu.c:545: if (n != sizeof(s_ref_air) || memcmp(buf, s_ref_air, n) != 0) { return 1; }
+Application\Middle\Modbus\modbus_rtu.c:547: if (n != sizeof(s_ref_light) || memcmp(buf, s_ref_light, n) != 0) { return 2; }
+Application\Middle\Modbus\modbus_rtu.c:549: if (n != sizeof(s_ref_co2) || memcmp(buf, s_ref_co2, n) != 0) { return 3; }
+Application\Middle\Modbus\modbus_rtu.c:551: if (n != sizeof(s_ref_o2) || memcmp(buf, s_ref_o2, n) != 0) { return 4; }
+Application\Middle\Modbus\modbus_rtu.c:553: if (n != sizeof(s_ref_press) || memcmp(buf, s_ref_press, n) != 0) { return 5; }
+Application\Middle\Modbus\modbus_rtu.c:555: if (n != sizeof(s_ref_pm) || memcmp(buf, s_ref_pm, n) != 0) { return 6; }
+Application\Middle\Modbus\modbus_rtu.c:557: if (n != sizeof(s_ref_di) || memcmp(buf, s_ref_di, n) != 0) { return 7; }
+Application\Middle\Modbus\modbus_rtu.c:559: if (n != sizeof(s_ref_do) || memcmp(buf, s_ref_do, n) != 0) { return 8; }
+Application\Middle\Modbus\modbus_rtu.c:563: if (n != sizeof(s_ref_on) || memcmp(buf, s_ref_on, n) != 0) { return 9; }
+Application\Middle\Modbus\modbus_rtu.c:565: if (n != sizeof(s_ref_off) || memcmp(buf, s_ref_off, n) != 0) { return 10; }
+Application\Middle\Modbus\modbus_rtu.c:577: if (Modbus_ParseRead(frame, sizeof(frame), 0x01, 2, &data, &dlen) != MB_OK) { return 11; }
+Application\Middle\Modbus\modbus_rtu.c:578: if (dlen != 4U || data[0] != 0x01 || data[3] != 0xFC) { return 11; }
+Application\Middle\Modbus\modbus_rtu.c:584: if (Modbus_ParseRead(bad, sizeof(bad), 0x01, 1, &data, &dlen) == MB_OK) { return 12; }
+Application\Middle\Modbus\modbus_rtu.c:593: if (Modbus_ParseRead(frame, sizeof(frame), 0x01, 1, &data, &dlen) != MB_ERR_EXCEPTION) { return 13; }
+Application\Middle\Modbus\modbus_rtu.c:602: if (Modbus_ParseWrite(frame, sizeof(frame), 0x01, 0x014C, 1) != MB_OK) { return 14; }
+Application\Middle\Modbus\modbus_rtu.c:610: int Modbus_Init(void) { return 0; }
+Application\Middle\Modbus\modbus_rtu.c:611: int Modbus_AddDevice(const mb_read_dev_t *dev) { (void)dev; return -1; }
+Application\Middle\Modbus\modbus_rtu.c:612: void Modbus_SetEnabled(uint8_t dev_idx, bool en) { (void)dev_idx; (void)en; }
+Application\Middle\Modbus\modbus_rtu.c:613: void Modbus_Poll(void) { }
+Application\Middle\Modbus\modbus_rtu.c:620: bool Modbus_Busy(void) { return false; }
+Application\Middle\Modbus\modbus_rtu.c:624: if (ok)  { *ok = 0; }
+Application\Middle\Modbus\modbus_rtu.c:625: if (err) { *err = 0; }
+Application\Middle\Modbus\modbus_rtu.c:627: uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len) { (void)buf; (void)len; return 0; }
+Application\Middle\Modbus\modbus_rtu.c:648: const char *Modbus_ErrStr(int code) { (void)code; return "OFF"; }
+Application\Middle\Modbus\modbus_rtu.c:649: int Modbus_SelfTest(void) { return 0; }
+Application\Middle\Radio\ZigBee\zigbee.c:1128: #define ZG_CHECK(cond, code)   do { if (!(cond)) { return (code); } } while (0)
+Core\Src\syscalls.c:64: while (1) {}    /* Make sure we hang here */

@@ -23,8 +23,7 @@
   *   data[3..6] 在这里是 data[0..3]：
   *     温湿度：data[0..1] = 湿度×10（无符号），data[2..3] = 温度×10（有符号）
   *     光照  ：4 字节，取后两字节 = 16bit 原始值（高字节在前）
-  *   CO2/O2/气压/PM 同理，详见各回调。
-  *
+   *
   * 继电器「读 DO」为什么注册成 enabled=false 的一次性表项：
   *   modbus_rtu.h 只提供「设备表自动轮询」和「0x10 写队列」，没有「随手提交
   *   一次读」的接口。所以 DO 表项平时关着，Sensor_RelayReadDO()（以及
@@ -65,21 +64,6 @@ static sensor_data_t s_data;
 static int8_t  s_dev_air       = -1;
 static int8_t  s_dev_relay_di  = -1;
 static int8_t  s_dev_relay_do  = -1;
-#if SENSOR_EN_LIGHT_RS485
-static int8_t  s_dev_light     = -1;
-#endif
-#if SENSOR_EN_CO2
-static int8_t  s_dev_co2       = -1;
-#endif
-#if SENSOR_EN_O2
-static int8_t  s_dev_o2        = -1;
-#endif
-#if SENSOR_EN_PRESS
-static int8_t  s_dev_press     = -1;
-#endif
-#if SENSOR_EN_PM
-static int8_t  s_dev_pm        = -1;
-#endif
 
 /* ==================== 继电器缓存 ==================== */
 static uint16_t s_relay_di;          /* 最近一次读回 DI，bit0=COM0 */
@@ -266,123 +250,18 @@ static void s_cb_air(uint8_t dev_idx, const uint8_t *data, uint16_t len)
     s_data.valid_mask |= SENSOR_VALID_AIR;
     s_data.timestamp_ms = Board_Millis();
 
-    SENSOR_PRINTF("sensor: air %.1fC %.1f%%RH\r\n",
-                  (double)temp_c, (double)humi_pct);
+    {
+        /* nano 库无浮点 printf：先转字符串再按 %s 打印（SENSOR_LOG=1 时才编） */
+        char t[12];
+        char h[12];
+
+        Board_FmtFixed1(t, (uint16_t)sizeof(t), temp_c);
+        Board_FmtFixed1(h, (uint16_t)sizeof(h), humi_pct);
+        SENSOR_PRINTF("sensor: air %sC %s%%RH\r\n", t, h);
+    }
 }
 
-#if SENSOR_EN_LIGHT_RS485
-/**
-  * 函    数：RS485 光照读成功回调（从站 2，寄存器 0x0002，2 个寄存器）
-  * 说    明：官方应答是 4 字节，前两字节为 0、真正的 16bit 原始值在 data[2..3]；
-  *           官方把它当 32bit 拼（sensor.c:254），这里按任务书口径取后两字节，
-  *           再走统一的 lux 换算。若从站只回 2 字节则直接用它。
-  */
-static void s_cb_light(uint8_t dev_idx, const uint8_t *data, uint16_t len)
-{
-    uint16_t raw;
 
-    (void)dev_idx;
-
-    if ((data == NULL) || (len < 2U))
-    {
-        return;
-    }
-
-    if (len >= 4U)
-    {
-        raw = (uint16_t)(((uint16_t)data[2] << 8) | (uint16_t)data[3]);
-    }
-    else
-    {
-        raw = (uint16_t)(((uint16_t)data[0] << 8) | (uint16_t)data[1]);
-    }
-
-    s_data.lux = s_lux_from_raw(raw);
-    s_data.valid_mask |= SENSOR_VALID_LIGHT;
-    s_data.timestamp_ms = Board_Millis();
-
-    SENSOR_PRINTF("sensor: light raw=%u lux=%lu\r\n",
-                  (unsigned)raw, (unsigned long)s_data.lux);
-}
-#endif /* SENSOR_EN_LIGHT_RS485 */
-
-#if SENSOR_EN_CO2
-/** 函    数：CO2 读成功回调（从站 3，寄存器 0x0002，1 个寄存器，直接 ppm） */
-static void s_cb_co2(uint8_t dev_idx, const uint8_t *data, uint16_t len)
-{
-    (void)dev_idx;
-
-    if ((data == NULL) || (len < 2U))
-    {
-        return;
-    }
-
-    s_data.co2_ppm = (uint16_t)(((uint16_t)data[0] << 8) | (uint16_t)data[1]);
-    s_data.valid_mask |= SENSOR_VALID_CO2;
-    s_data.timestamp_ms = Board_Millis();
-}
-#endif /* SENSOR_EN_CO2 */
-
-#if SENSOR_EN_O2
-/** 函    数：O2 读成功回调（从站 4，寄存器 0x0002，1 个寄存器，÷10 得 %） */
-static void s_cb_o2(uint8_t dev_idx, const uint8_t *data, uint16_t len)
-{
-    uint16_t raw;
-
-    (void)dev_idx;
-
-    if ((data == NULL) || (len < 2U))
-    {
-        return;
-    }
-
-    raw = (uint16_t)(((uint16_t)data[0] << 8) | (uint16_t)data[1]);
-    s_data.o2_pct = (float)raw / 10.0f;
-    s_data.valid_mask |= SENSOR_VALID_O2;
-    s_data.timestamp_ms = Board_Millis();
-}
-#endif /* SENSOR_EN_O2 */
-
-#if SENSOR_EN_PRESS
-/** 函    数：气压读成功回调（从站 5，寄存器 0x0000，1 个寄存器，÷10 得 hPa）
-  * 说    明：官方 Atmospheric_CRC16() 就是 data[3..4] 拼 16 位再 /10，不是
-  *           4 字节 float；这里严格按官方口径，注册数量也固定为 1。 */
-static void s_cb_press(uint8_t dev_idx, const uint8_t *data, uint16_t len)
-{
-    uint16_t raw;
-
-    (void)dev_idx;
-
-    if ((data == NULL) || (len < 2U))
-    {
-        return;
-    }
-
-    raw = (uint16_t)(((uint16_t)data[0] << 8) | (uint16_t)data[1]);
-    s_data.pressure = (float)raw / 10.0f;
-    s_data.valid_mask |= SENSOR_VALID_PRESS;
-    s_data.timestamp_ms = Board_Millis();
-}
-#endif /* SENSOR_EN_PRESS */
-
-#if SENSOR_EN_PM
-/** 函    数：PM2.5/PM10 读成功回调（从站 6，寄存器 0x0002，2 个寄存器）
-  * 说    明：官方 PM25_PM10_CRC16() 拆 data[3..4]=PM2.5、data[5..6]=PM10。 */
-static void s_cb_pm(uint8_t dev_idx, const uint8_t *data, uint16_t len)
-{
-    (void)dev_idx;
-
-    if ((data == NULL) || (len < 4U))
-    {
-        return;
-    }
-
-    s_data.pm25 = (uint16_t)(((uint16_t)data[0] << 8) | (uint16_t)data[1]);
-    s_data.pm10 = (uint16_t)(((uint16_t)data[2] << 8) | (uint16_t)data[3]);
-    s_data.valid_mask |= SENSOR_VALID_PM;
-    s_data.timestamp_ms = Board_Millis();
-}
-#endif /* SENSOR_EN_PM */
 
 /**
   * 函    数：继电器 DI 读成功回调（0x012C，4 个寄存器）
@@ -599,26 +478,6 @@ void Sensor_Init(void)
                                (uint16_t)RELAY_CH_NUM, RELAY_POLL_MS, false,
                                s_cb_relay_do);
 
-#if SENSOR_EN_LIGHT_RS485
-    s_dev_light = s_add_dev("light", SENSOR_ADDR_LIGHT, 0x0002U, 2U,
-                            SENSOR_POLL_OPT_MS, true, s_cb_light);
-#endif
-#if SENSOR_EN_CO2
-    s_dev_co2 = s_add_dev("co2", SENSOR_ADDR_CO2, 0x0002U, 1U,
-                          SENSOR_POLL_OPT_MS, true, s_cb_co2);
-#endif
-#if SENSOR_EN_O2
-    s_dev_o2 = s_add_dev("o2", SENSOR_ADDR_O2, 0x0002U, 1U,
-                         SENSOR_POLL_OPT_MS, true, s_cb_o2);
-#endif
-#if SENSOR_EN_PRESS
-    s_dev_press = s_add_dev("press", SENSOR_ADDR_PRESS, 0x0000U, 1U,
-                            SENSOR_POLL_OPT_MS, true, s_cb_press);
-#endif
-#if SENSOR_EN_PM
-    s_dev_pm = s_add_dev("pm", SENSOR_ADDR_PM, 0x0002U, 2U,
-                         SENSOR_POLL_OPT_MS, true, s_cb_pm);
-#endif
 
     /* 继电器缓存与节拍清零 */
     s_relay_di = 0U;
@@ -657,12 +516,8 @@ void Sensor_Task(void)
     s_data.smoke_ppm = Adc_Sensor_SmokePpm();
     s_data.valid_mask |= SENSOR_VALID_SMOKE;   /* ADC 由 DMA 连续更新，恒有效 */
 
-#if !SENSOR_EN_LIGHT_RS485
-    /* 光照主用 PC0 模拟量；接了 RS485 光照变送器时改用从站 2 的值，
-       两者不要互相覆盖（RS485 回调已置 VALID_LIGHT）。 */
     s_data.lux = Adc_Sensor_Lux();
     s_data.valid_mask |= SENSOR_VALID_LIGHT;
-#endif
 #endif /* ADC_SENSOR_ENABLE */
 
     /* ---- 2) 一次性 DO 表项读完后关掉（放在重新提交之前，避免刚挂上就被关） ---- */

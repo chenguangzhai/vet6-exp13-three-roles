@@ -1057,15 +1057,18 @@ static void nb_dispatch_line(const char *line)
             return;
         }
         n = nb_parse_int_list(line + 9, v, 3);
-        if (n >= 3)
+        if (n >= 2)
         {
-            if ((v[1] == 0) && (v[2] == 0))
+            /* Quectel 手册里第 3 段 ret_code 是可选的：部分固件只回 "0,<result_code>"。
+               原实现要求 n>=3 且 v[2]==0，这类固件会永远等不到成功 → 15s×3 后判死。 */
+            if ((v[1] == 0) && ((n < 3) || (v[2] == 0)))
             {
                 s_nb.f_mtconn = true;
             }
             else
             {
-                NB_LOG("[NB] QMTCONN 失败（%d,%d）\r\n", v[1], v[2]);
+                NB_LOG("[NB] QMTCONN 失败（%d,%d）\r\n", v[1],
+                       (n >= 3) ? v[2] : -1);
                 s_nb.got_err = true;
             }
         }
@@ -1560,13 +1563,22 @@ static void nb_run(void)
 {
     uint32_t now = Board_Millis();
 
-    /* 轮询型步骤：到间隔就重发查询，但不重置本步超时预算 */
-    if (nb_step_polls(s_nb.step) && s_nb.sent &&
+    /* 轮询型步骤：到间隔就重发查询，但不重置本步超时预算。
+       原来把 sent 清掉后让下面的通用路径重发，而 nb_step_send 会把 t_step
+       刷新成当前时刻 —— 于是 CEREG/CGATT 的 20s 超时与 3 次重试永远等不到，
+       无网/无卡时永久停在 cereg（模块回 +CEREG: 0,2 但不报 ERROR）。
+       现在重发后把 t_step 恢复成进入本步时的值，超时预算照走。 */
+    if (nb_step_polls(s_nb.step) && s_nb.sent && nb_tx_idle() &&
         ((uint32_t)(now - s_nb.t_poll) >= NB_POLL_MS))
     {
+        uint32_t t_budget = s_nb.t_step;
+
         s_nb.t_poll = now;
         s_nb.sent = false;
         nb_clear_flags();
+        (void)nb_step_send(s_nb.step);   /* 成功与否都还回预算，失败交给超时重试 */
+        s_nb.t_step = t_budget;
+        return;
     }
 
     if (!s_nb.sent)

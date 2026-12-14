@@ -29,12 +29,11 @@ python tools/build_headless.py --clean
 
 ```
 Hello, VET6!
-[FP] no record, use default          ← 首次上电（EN_FLASH_PARAM=1；写过参数后是 loaded from flash）
 [UART] debug(USART1)=115200 4g(UART4)=115200 rs485(UART5)=9600 lora(USART3)=115200 wifi(USART2)=115200
 [ROLE] NODE1
 [ROLE] init NODE1 (采集节点)
 [ROLE] NODE1 report=5000ms
-[CLI] ready, 18 cmds, type 'help'
+[CLI] ready, 23 cmds, type 'help'
 ```
 
 看到这七行、LED1 500 ms 翻转、`help` 有回显，说明**代码跑起来了**（此时还没接传感器，属于正常）。
@@ -190,12 +189,11 @@ cmake --build build/cmake --parallel 8
 
 ```
 Hello, VET6!
-[FP] no record, use default                 ← 首次上电（EN_FLASH_PARAM=1）
 [UART] debug(USART1)=115200 4g(UART4)=115200 rs485(UART5)=9600 lora(USART3)=115200 wifi(USART2)=115200
 [ROLE] NODE1
 [ROLE] init NODE1 (采集节点)
 [ROLE] NODE1 report=5000ms
-[CLI] ready, 18 cmds, type 'help'
+[CLI] ready, 23 cmds, type 'help'
 ```
 之后每 5 s：
 
@@ -241,7 +239,7 @@ LoRa 没配好时是 `[ROLE] NODE1 lora CONFIG, drop: {...}`（不阻塞、不�
 
 ---
 
-## 5. CLI 命令手册（18 条，USART1）
+## 5. CLI 命令手册（23 条，USART1）
 
 输入 `help` 看全部；命令区分大小写、按行（回车）执行，**没有超时、不会卡死**。
 
@@ -259,12 +257,17 @@ LoRa 没配好时是 `[ROLE] NODE1 lora CONFIG, drop: {...}`（不阻塞、不�
 | `mqtt` | `mqtt status` / `mqtt pub <json>` | 同 `cell`（官方命令名别名） |
 | `json` | `json` | 组一条采集报文并打印（看格式、不发送） |
 | `selftest` | `selftest` / `selftest <模块>` | 跑自检：`json\|lora\|modbus\|adc\|sensor\|motor\|cell\|relay`；不带参数跑当前角色的全套 |
-| `fp` | `fp` / `fp set <id>` | 读片内 Flash 参数（设备号、周期）；改设备号并保存 |
 | `rfid` | `rfid` | 打印 RC522 轮询到的卡 UID（需 `EN_RFID=1`） |
 | `rfidread` | `rfidread [块0-63]` | 认证 + 读一块（KEY=6×0xFF，默认块 1），打印 UID 与 16 字节数据 |
 | `beep` | `beep` | 蜂鸣两声（PC9 高有效） |
 | `led` | `led <1-3>` | 翻转对应板载 LED |
 | `pwm` | `pwm` / `pwm <0-100>` | 读/设 PA0 调光灯亮度（`EN_PWM_LIGHT=1`） |
+| `flash` | `flash info` / `flash read <地址> <长度>` / `flash write <地址> <hex>` / `flash erase <地址>` | 板载 W25Q16 读写擦（单扇区） |
+| `rtc` | `rtc` / `rtc set yy-mm-dd hh:mm:ss` | RX8010SJ 读/写时间 |
+| `lcd` | `lcd test` / `lcd clear` / `lcd rect <x> <y> <w> <h> [色]` | ILI9341 小块测试（整屏填充超看门狗，故意不给） |
+| `can` | `can` / `can send <id> <hex>` / `can recv` | CAN 500kbps 收发 |
+| `i2c` | `i2c` / `i2c read <地址> <寄存器>` / `i2c write <地址> <寄存器> <值>` | I2C2 扫描/读写 |
+| `link` | `link` / `link send <模块> <文本>` / `link selftest` | 看当前链路（含编译期宏值）；手动发一条数据；链路自检 |
 
 **典型现场用法**
 
@@ -277,6 +280,7 @@ relay 0 1                # 手动吸合 COM0 → 听继电器"咔"
 motor abs 51200          # 手动让电机走到 +51200（有电机节点时）
 adc                      # 看光照/烟雾毫伏是否合理（0~3300）
 mqtt status              # 网关看 4G/MQTT 状态
+link                     # 看 USART3 现在挂的是 lora 还是 zigbee（宏决定，运行期不能切）
 ```
 
 ### 5.1 `selftest` 输出长什么样
@@ -299,20 +303,25 @@ FAIL 后面括号是失败项号：`json_util` 第几项断言、`adc_sensor` 1~
 
 只控制**旧板级模块**是否参与初始化；实验 13 链路（Role/LoRa/Cell/Modbus/Sensor）由 `Role_Init()` 无条件接管。
 
+> 2026-12-13 用户决定删除赛板上不存在的模块：W5500、ICM20608、ML307 后端、旧三路旋钮 Adc_Knob、片内 Flash 参数 FlashParam，以及 RS485 可选从站（光照 0x02 / CO2 0x03 / O2 0x04 / 气压 0x05 / PM 0x06）。下表与 9.1 已同步。
+
 | 宏 | 默认 | 打开后 |
 |---|---:|---|
-| `EN_FLASH_CHIP` | 0 | 初始化板载 W25Q16，上电打印 JEDEC |
-| `EN_ETH_CHIP` | 0 | 初始化 W5500 以太网 |
-| `EN_I2C_RTC` | 0 | I2C2 扫描 + RX8010 RTC 读写 |
-| `EN_LCD` | 0 | ILI9341 屏（官方实验 13 有界面，本工程后置） |
-| `EN_CAN` | 0 | CAN1 500 kbps（PD0/PD1） |
-| `EN_KEY_ADC` | 0 | 旧三路旋钮（TIM2 1 ms + 单通道轮询）。**开了就别同时用 Adc_Sensor**，两者抢 ADC |
-| `EN_BUZZER` | 0 | 蜂鸣器模块 |
-| `EN_RFID` | 0 | RC522 读卡轮询（`rfid`/`rfidread` 命令仍可单独用） |
-| `EN_FLASH_PARAM` | **1** | 片内 Flash 参数区（设备号/周期），空板可验 |
+| `EN_FLASH_CHIP` | **1** | 初始化板载 W25Q16，上电打印 JEDEC |
+| `EN_I2C_RTC` | **1** | I2C2 扫描 + RX8010 RTC 读写 |
+| `EN_LCD` | **1** | ILI9341 屏（官方实验 13 有界面） |
+| `EN_CAN` | **1** | CAN1 500 kbps（PD0/PD1） |
+| `EN_BUZZER` | **1** | 蜂鸣器模块 |
+| `EN_RFID` | **1** | RC522 读卡轮询（`rfid`/`rfidread` 命令仍可单独用） |
 | `EN_4G_LORA_485` | 0 | **旧通道，保持 0**：LoRa/4G/RS485 已由 `Role_Task` 接管，开了会双份初始化 |
 | `EN_CLI` | **1** | 命令台 |
 | `EN_PWM_LIGHT` | **1** | PA0 调光 PWM（网关 `led` 也用它） |
+
+> **链路硬件（USART3 挂 LoRa 还是 ZigBee）不由 EN 开关控制**，而在
+> `Application/BSP/RadioLink/radiolink.h` 顶部的 `LINK_USE_ZIGBEE`：
+> `0` = LoRa（255MESH），`1` = ZigBee（E18）。改完**必须重新编译烧录**，
+> 烧进去就固定；运行期不提供切换命令（串口敲 `link` 只能看，不能改）。
+> 节点和网关必须用同一个值。
 
 ---
 
@@ -337,7 +346,6 @@ FAIL 后面括号是失败项号：`json_util` 第几项断言、`adc_sensor` 1~
 |---|---:|---|---|
 | 温湿度 | 0x01 | 0x0000 × 2 | `01 03 00 00 00 02 C4 0B` |
 | 光照（RS485 型，可选） | 0x02 | 0x0002 × 2 | 默认关闭（板上用 PC0 模拟量） |
-| CO2 / O2 / 气压 / PM | 0x03~0x06 | 0x0002 等 | 默认关闭，`sensor.h` 的 `SENSOR_EN_*` 打开 |
 | 继电器 | **0x01** | DI=0x012C、DO=0x014C，各 4 路 | `01 03 01 2C 00 04 84 3C` |
 | 步进电机 | 0x01 | —（0xFA 私有协议） | 9600，与继电器同一路 485 |
 
@@ -403,24 +411,20 @@ client  S&ZNWLSXYJPT01&152&12      用户 admin / 密码 admin123
 
 | 文件 | 行数 | 干什么 |
 |---|---:|---|
-| `App/Role/role.c` | 661 | 三角色调度核心：`Role_Init/Task` 按 `#if APP_ROLE_*` 分三块实现；网关的 MQTT 上行/下行、节点上报、电机节点按键映射都在这里 |
+| `App/Role/role.c` | 696 | 三角色调度核心：`Role_Init/Task` 按 `#if APP_ROLE_*` 分三块实现；网关的 MQTT 上行/下行、节点上报、电机节点按键映射都在这里 |
 | `App/Role/role.h` | 88 | 角色开关 `APP_ROLE_NODE1/NODE2/GATEWAY`（三选一，`#error` 兜底）、上报周期宏 |
-| `App/Cli/cli.c` | 751 | 串口命令台：行缓冲 + 18 条命令 + 自检入口，走 USART1；无屏时唯一的现场交互手段 |
+| `App/Cli/cli.c` | 1300 | 串口命令台：行缓冲 + 23 条命令 + 自检入口，走 USART1；无屏时唯一的现场交互手段 |
 | `App/Cli/cli.h` | 16 | `Cli_Init/Cli_Task/Cli_Exec` 声明 |
 | `BSP/Adc_Sensor/adc_sensor.c` | 250 | ADC 采集：`Adc_HwInit()` 校准+循环 DMA；8 点滑均、mV→lux、mV→ppm；`SelfTest` |
 | `BSP/Adc_Sensor/adc_sensor.h` | 93 | 通道索引（0=光照 1=烟雾 2=按键）、量程宏、API |
 | `BSP/Adc_Key/adc_key.c` | 137 | PC2 电压按键：20 ms 采样 + 50 ms 复采确认，四档 UP/DOWN/LEFT/RIGHT |
 | `BSP/Adc_Key/adc_key.h` | 79 | 四档电压阈值宏、`adc_key_t` 枚举、API |
-| `BSP/Adc_Knob/Adc_Knob.c` | 313 | 旧三路旋钮模块（TIM2 1 ms 节拍 + 单通道轮询）。`EN_KEY_ADC=0` 默认不编译；运行期改写 `hadc1` 的段落已 `#if 0`，避免和 3 通道 DMA 打架 |
-| `BSP/Adc_Knob/Adc_Knob.h` | 71 | 旋钮/键值 API |
 | `BSP/Board/board.c` | 273 | 板级基础：`Board_Millis()` 毫秒基准、`Delay_Ms/Us`、软件定时器、TPL5010 喂狗（PA8 10 µs 高脉冲）、LED/蜂鸣器映射、按键读取 |
 | `BSP/Board/board.h` | 72 | `Board_OUTPUT_ch_t`/`Board_INPUT_ch_t` 枚举与板级 API |
 | `BSP/Board/board_module.c` | 106 | 模块选通与复位：PB0/PB1/PB2 三组二选一；PE7~PE12 复位脉冲（先拉高→延时→拉低） |
 | `BSP/Board/board_module.h` | 45 | `BoardModule_t` 与 `Board_ModuleSelect/Reset/SafeDefault` |
 | `BSP/Buzzer/buzzer.c` | 132 | 蜂鸣器（PC9，高电平响）蜂鸣 n 声 |
 | `BSP/CAN/can_tja1050.c` | 147 | 寄存器级 CAN1（PD0/PD1，AFIO remap3，500 kbps），不依赖 HAL_CAN |
-| `BSP/Ethernet_W5500/w5500.c` | 148 | W5500 SPI 以太网基础收发（本工程未接业务） |
-| `BSP/FlashParam/flash_param.c` | 291 | 片内 Flash 末页参数区：设备号/上报周期等，掉电保存 |
 | `BSP/Flash_W25Q16/w25q16.c` | 183 | 板载 SPI Flash（PB12-15）读写/擦除/忙等超时 |
 | `BSP/I2C2/i2c2_bus.c` | 229 | 软件 I2C2（PB10/PB11 开漏），地址扫描与读写 |
 | `BSP/LCD/lcd_ili9341.c` | 206 | ILI9341 240×320 初始化（21 条命令与官方 LCD 例程逐字节一致）+ 画点/填充 |
@@ -431,8 +435,8 @@ client  S&ZNWLSXYJPT01&152&12      用户 admin / 密码 admin123
 | `BSP/RC522/rc522.c` | 780 | RC522 软 SPI 驱动：寻卡/防冲突/选卡/认证(0x60)/读块(0x30)/写块(0xA0)；`rfidread` 命令用 |
 | `BSP/RC522/rc522.h` | 201 | 命令码、超时、API |
 | `BSP/RTC/rx8010.c` | 114 | RX8010SJ RTC（软件 I2C2，7 位地址 0x32）：BCD 读写、星期逐位解码 |
-| `BSP/Sensor/sensor.c` | 937 | 传感器与继电器：向 Modbus 注册设备表（温湿度 0x01/0x0000、可选 5 种、继电器 DI 0x012C/DO 0x014C），解析成 `sensor_data_t`，继电器单路/掩码写 |
-| `BSP/Sensor/sensor.h` | 147 | 从站地址、寄存器、周期、`valid_mask` 位、`sensor_data_t`、API |
+| `BSP/Sensor/sensor.c` | 799 | 传感器与继电器：向 Modbus 注册设备表（温湿度 0x01/0x0000、继电器 DI 0x012C/DO 0x014C），解析成 `sensor_data_t`，继电器单路/掩码写 |
+| `BSP/Sensor/sensor.h` | 148 | 从站地址、寄存器、周期、`valid_mask` 位、`sensor_data_t`、API |
 | `BSP/UART/uart_app.c` | 551 | 5 路串口驱动：USART1/2/3/UART4 用 DMA+IDLE 收进 1 KB 环形缓冲，UART5 逐字节中断；帧就绪/读/清/溢出统计/写/printf 重定向 |
 | `BSP/UART/uart_app.h` | 53 | `UART_Debug/4G/RS485/LORA/WIFI` 通道枚举与 API |
 | `Middle/LoRa/lora.c` | 910 | LoRa255：8 条二进制配置帧状态机（200 ms/帧）→ ATCI 读模块信息 → READY；透传 JSON，200 ms 静默判帧；发送队列 + 100 ms 节流 |
@@ -441,14 +445,13 @@ client  S&ZNWLSXYJPT01&152&12      用户 admin / 密码 admin123
 | `Middle/Modbus/rs485_bus.h` | 130 | `rs485_owner_t`、`RS485_DISCARD_ECHO`（默认 0）、长度/超时宏、API |
 | `Middle/Modbus/modbus_rtu.c` | 651 | Modbus RTU 主站：设备表轮询（各自周期）、0x03 读 / 0x10 写（插队优先）、CRC16、应答校验、自检 14 项 |
 | `Middle/Modbus/modbus_rtu.h` | 170 | 返回码、`mb_read_dev_t`、API |
-| `Middle/Cell/cell.c` | 174 | 蜂窝后端抽象层：`CELL_BACKEND_EC600M/ML307` 二选一，统一 `Cell_Init/Task/Publish/SetDownlink/Ready` |
+| `Middle/Cell/cell.c` | 104 | 蜂窝层封装（仅 EC600M 后端）：统一 `Cell_Init/Task/Publish/SetDownlink/Ready` |
 | `Middle/Cell/cell.h` | 107 | MQTT 平台参数（host/port/ClientID/账号/上下行主题）、状态枚举、API |
 | `Middle/Cell/ec600m.c` | 1525 | EC600M AT 状态机：PE11 复位→5 s 冷启动→AT/CGATT→QMTCFG×2→QMTOPEN→QMTCONN→QMTSUB(QoS0)→QMTPUB 两步发布；+QMTRECV 解析与反转义 |
 | `Middle/Cell/ec600m.h` | 58 | cell.c 内部使用的后端函数声明 |
 | `Middle/Json/json_util.c` | 1481 | cJSON 封装：节点 JSON 组装/解析、电机状态、`[{id,value}]` 属性数组、下行数组/扁平对象解析、82 项自检 |
 | `Middle/Json/json_util.h` | 104 | JSON 缓冲尺寸宏与全部 API |
 | `Middle/Key/Key.c` | 144 | 机械按键（PC3/PC13，内部下拉高有效）扫描状态机，20 ms 消抖；实验 13 未接业务 |
-| `Middle/ML307/ml307.c` | 913 | ML307C 4G 后端（`CELL_BACKEND_ML307` 时启用）；与 EC600M 指令集不同，联通性未验证 |
 
 ### 9.2 `Core/` —— CubeMX 生成层
 
@@ -553,7 +556,7 @@ main.c
 | 6 | 空闲期残留帧不清理 | 电机完成帧落下后总线永久锁死 | 空闲静默 >20 ms 丢残留 |
 | 7 | 网关不跑 Modbus | 平台 com0 写入永不生效 | 网关 `Role_Init/Task` 补总线/Modbus/Sensor |
 | 8 | NODE2 不启动 ADC | ADC 按键恒 0，电机按键全失效 | 抽 `Adc_HwInit()` 在 main 无条件调用 |
-| 9 | `Adc_Knob` 运行期改 `hadc1` | 开 `EN_KEY_ADC` 会打乱 3 通道 DMA | 该段 `#if 0` |
+| 9 | `Adc_Knob` 运行期改 `hadc1` | 开 `EN_KEY_ADC` 会打乱 3 通道 DMA | 模块已删除（2026-12-13） |
 | 10 | 网关上行是"字符串数组" | 平台按 id 取属性解析不到任何数据 | 新增 `Json_BuildProperty` → `[{id,value}]` |
 | 11 | 网关下行只认扁平对象 | 官方 `[{id,value}]` 下行整条被丢弃 | `Json_ParseDownlink` 增加数组分支 |
 | 12 | `led` 被当开关量点板载 LED | 平台调光无效；且亮度 50 被判非法 | `led` 0~100 → `PwmLight_Set(PA0)` |
@@ -574,7 +577,7 @@ NODE2 上电状态初值改 HOME（原 FAULT 会先报一次"急停"）、EC600M
 | com1~com3 | 官方网关只处理 led/com0/motor，本工程一致 |
 | Modbus 轮询周期 | 我方 1 s（官方 5 s）、帧间隔 20 ms（官方 80 ms）——非阻塞化后可以更快，读数等价 |
 | 电机状态时机 | 我方等 0xFB 应答后更新（官方按键即置状态）；无应答现已按"已下发"收尾 |
-| ML307 后端 | 可切换但未验证与 EC600M 等价，默认后端是 EC600M |
+| ML307 后端 | 已删除（2026-12-13）；4G 只保留 EC600M |
 
 ---
 

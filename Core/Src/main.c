@@ -29,22 +29,17 @@
 #include "board.h"
 #include "uart_app.h"
 #include "Key.h"       /* 七态按键状态机：由 TIM2 的 1ms 中断驱动 */
-#include "Adc_Knob.h"  /* 三路 ADC：PC0 光照 / PC1 烟雾 / PC2 ADC 按键 */
 #include "modbus_rtu.h" /* RS485 温湿度：UART5(PC12/PD2) + 9600 */
 #include "lora.h"      /* LoRa 上报：USART3(PD8/PD9) + 115200 */
-#include "ml307.h"     /* 4G：UART4(PC10/PC11) + 115200，ML307C AT+MQTT */
 #include "buzzer.h"    /* 蜂鸣器：PC9，低电平响 */
 #include "rc522.h"     /* RFID：软件 SPI，PE2(CS)/PE3(SCK)/PE4(MOSI)/PE5(MISO)/PE6(RST) */
-#include "flash_param.h" /* 掉电保存参数：片内 Flash 最后两页，A/B 交替 */
 #include "cli.h"        /* 串口命令台：从日志口收行并分发到各模块 */
 #include "board_module.h" /* 模块通道选择/复位：PB0/PB1/PB2 + PE7~PE12 */
 #include "w25q16.h"      /* 板载 W25Q16：PB12~PB15 软件 SPI */
-#include "w5500.h"       /* 板载 W5500 类网口：PA4~PA7 + PC4/PC5 软件 SPI */
 #include "i2c2_bus.h"    /* I2C2：PB10/PB11，RTC + 陀螺仪 */
 #include "lcd_ili9341.h" /* 2.4 寸 SPI LCD：PC6/PC7/PC8 + PD10~PD15 */
 #include "rx8010.h"      /* RX8010SJ RTC：I2C2 PB10/PB11 */
 #include "can_tja1050.h" /* CAN：PD0/PD1 重映射 2 */
-#include "icm20608.h"    /* 六轴姿态：I2C2 PB10/PB11，与 RX8010 共总线 */
 #include "pwm_light.h"   /* PA0 = TIM2_CH1 0~10V 调光 PWM */
 /* ===== 2026-12-12 按官方实验 13 方案新增：角色层 + 全传感器 ===== */
 #include "role.h"         /* 角色层：采集节点 / 电机节点 / 网关 三选一 */
@@ -68,15 +63,11 @@
 /* 模块开关：1=开 0=关。B 类板载外设（Flash/网口/RTC/屏/CAN/RFID/PWM）已全部打开，
    芯片没焊也只是开机打印一行 not found，命令台仍可用 `flash`/`eth`/`rtc`/`lcd`/`can`/`i2c` 现场探测。 */
 #define EN_FLASH_CHIP   1   /* W25Q16  板载 Flash */
-#define EN_ETH_CHIP     1   /* W5500   网口 */
 #define EN_I2C_RTC      1   /* I2C2 扫描 + RX8010 RTC */
 #define EN_LCD          1   /* ILI9341 屏 */
 #define EN_CAN          1   /* CAN 收发器 */
-#define EN_IMU          1   /* ICM20608 六轴（I2C2 PB10/PB11） */
-#define EN_KEY_ADC      0   /* TIM2 + 三路旋钮 ADC */
 #define EN_BUZZER       1   /* 蜂鸣器 */
 #define EN_RFID         1   /* RC522 读卡 */
-#define EN_FLASH_PARAM  0   /* 片内 Flash 参数：练手板可验 */
 #define EN_4G_LORA_485  0   /* 旧通道：已由 Role_Task 接管（LoRa/Cell/Modbus），保持 0 */
 #define EN_CLI          1   /* 命令台：走 USART1，练手板可验 */
 #define EN_PWM_LIGHT    1   /* PA0 调光 PWM：1kHz，顶层 `pwm <0-100>` 调 */
@@ -101,47 +92,6 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
-/* ===== 掉电参数验收测试（暂关：练手板 KEY_2=PC13 是板载 LED，长按会误触发；
-       掉电保存改由命令台 `fp set` 验证。将来接了按键再去掉下面的 #if 0） ===== */
-#if 0
-static void FlashParam_Test(void)
-{
-  if (Key_Check(KEY_1, KEY_LONG))
-  {
-    fp_params_t p = *FlashParam_Get();      /* 复制一份再改，不动内部缓存 */
-
-    p.device_id++;
-    if (p.device_id == 0U)
-    {
-      p.device_id = 1U;                     /* 0 是保留值，回绕到 1 */
-    }
-
-    if (FlashParam_Set(&p) != 0U)
-    {
-      printf("[FP] saved: id=%u\r\n", (unsigned)p.device_id);
-      FlashParam_Print();
-    }
-    else
-    {
-      printf("[FP] save FAILED (flash protected or erase error)\r\n");
-    }
-  }
-
-  if (Key_Check(KEY_2, KEY_LONG))
-  {
-    if (FlashParam_ResetToDefault() != 0U)
-    {
-      printf("[FP] reset to default ok\r\n");
-      FlashParam_Print();
-    }
-    else
-    {
-      printf("[FP] reset FAILED\r\n");
-    }
-  }
-}
-#endif
 
 /* ===== LED 心跳 =====
    为什么放主循环而不是定时器中断：
@@ -205,6 +155,10 @@ int main(void)
      否则 g_adc_dma_buf 恒 0（电机节点按键会全部失效）。Adc_HwInit() 幂等。 */
   Adc_HwInit();
   Uart_Init();
+
+  /* 冷启动到主循环约 0.6s（LCD 440ms + 4G 复位 50ms…），
+     TPL5010 周期 1s；期间不喂狗余量只有 255ms，任一模块变慢就复位。这里先补一拍。 */
+  Board_Watchdog_Feed();
   printf("Hello, VET6!\r\n");
 
 #if EN_PWM_LIGHT
@@ -219,17 +173,6 @@ int main(void)
   else
   {
     printf("[FLASH] W25Q16 not found (JEDEC=%06lX)\r\n", (unsigned long)W25Q16_JedecId());
-  }
-#endif
-
-#if EN_ETH_CHIP
-  if (W5500_Init() == 0)
-  {
-    printf("[ETH] W5500 VERSION=%02X\r\n", (unsigned)W5500_Version());
-  }
-  else
-  {
-    printf("[ETH] W5500 not found (VERSION=%02X)\r\n", (unsigned)W5500_Version());
   }
 #endif
 
@@ -265,6 +208,7 @@ int main(void)
   LCD_Init();
   LCD_FillRect(0, 0, 16, 16, LCD_RED);
   printf("[LCD] ILI9341 init done (16x16 red test block)\r\n");
+  Board_Watchdog_Feed();      /* LCD_Init 内部 440ms 纯延时，喂完再往下 */
 #endif
 
 #if EN_CAN
@@ -278,28 +222,8 @@ int main(void)
   }
 #endif
 
-#if EN_IMU
-  {
-    int imu = Icm_Init();      /* 内部会 I2C2_Init()，与 RTC 共用总线 */
-
-    if (imu == 0)
-    {
-      printf("[IMU] %s\r\n", Icm_Info());
-    }
-    else
-    {
-      printf("[IMU] not found (%d) %s\r\n", imu, Icm_Info());
-    }
-  }
-#endif
-
-  /* TIM2 1ms 中断是按键状态机的基准，独立于 EN_KEY_ADC 启动：
-     以前它被 EN_KEY_ADC 包着，开关一关 Key_Tick 就永远不跑。 */
+  /* TIM2 1ms 中断是按键状态机的基准。 */
   HAL_TIM_Base_Start_IT(&htim2);
-
-#if EN_KEY_ADC
-  Adc_Knob_Init();
-#endif
 
 #if EN_BUZZER
   Buzzer_Init();
@@ -309,12 +233,6 @@ int main(void)
 #if EN_RFID
   (void)RC522_Init();
 #endif
-
-#if EN_FLASH_PARAM
-  (void)FlashParam_Init();
-  FlashParam_Print();
-#endif
-
 
   /* 波特率自检：一眼看出 .ioc 有没有重新 Generate Code。
      VET6：debug=USART1、4G=UART4(115200)、485=UART5(9600)、LoRa/ZigBee=USART3(115200)、WiFi/BLE=USART2(115200)。
@@ -337,9 +255,12 @@ int main(void)
   }
 #endif
 
-#if EN_4G_LORA_485
+  /* 历史开关 EN_4G_LORA_485 已废弃（它在本文件上方 UserPD 区定义为 0）：
+     LoRa/4G 的初始化由 Role_Init() 负责（role.c 里 LoRa_Init/Cell_Init）。
+     这里再 init 一遍会造成 Ml307_Task 与 Cell_Task 双状态机抢 UART4、
+     LoRa_Task 跑两遍；宏若被改成 1 就是雷，所以连开关一起废掉。 */
+#if 0
   LoRa_Init();
-  Ml307_Init();
 #endif
 
   /* 槽位调度：先把三条串口的 owner 立好（USART3=LoRa、UART4=4G、USART2=空），
@@ -351,6 +272,9 @@ int main(void)
      电机节点 = 0xFA 步进电机 + ADC 按键 + LoRa255；
      网关     = LoRa255 收节点数据 + 4G/MQTT 上云。 */
   Role_Init();
+
+  /* Role_Init 里可能有模块握手/首次上报，最长按百毫秒量级算，进主循环前再喂一拍 */
+  Board_Watchdog_Feed();
 
 #if EN_CLI
   Cli_Init();
@@ -372,44 +296,16 @@ int main(void)
     /* 串口槽位：推进切换时序 + 驱动当前 owner（WiFi/BLE/ZigBee/NB 的 AT 状态机） */
     RadioLink_Task();
 
-#if EN_KEY_ADC
-    Adc_Knob_Task();
-
-    /* ADC 矩阵按键(PC2)：Adc_Knob_KeyScan 是电平语义，这里做边沿，
-       按下/松开各打一行，方便没有屏幕时验证分档（档位 1~4，0=没按）。 */
-    {
-      static uint8_t s_last_key;
-      uint8_t k = Adc_Knob_KeyScan();
-
-      if (k != s_last_key)
-      {
-        if (k != 0U)
-        {
-          printf("[ADCKEY] key=%u\r\n", (unsigned)k);
-        }
-        s_last_key = k;
-      }
-    }
-#endif
 #if EN_RFID
     RC522_Task();
-#endif
-#if EN_IMU
-    Icm_Task();               /* 20ms 采样一次，14 字节突发读 */
-#endif
-#if EN_FLASH_PARAM
-    /* 按键测试暂关：练手板 KEY_2=PC13 是板载 LED，长按会被误触发
-       （上次日志里那条莫名的 "reset to default ok" 就是它）。
-       掉电保存改由命令台 `fp set` 验证，不依赖按键。 */
-#if 0
-    FlashParam_Test();
-#endif
 #endif
 #if EN_BUZZER
     Buzzer_Task();
 #endif
 
-#if EN_4G_LORA_485
+  /* 同理：Modbus_Poll/LoRa_Task/Cell_Task 都在 Role_Task() 里按 RadioLink 归属
+     门控推进（role.c:631-646），这里不能再跑一遍。 */
+#if 0
     Modbus_Poll();
     LoRa_Task();
     Ml307_Task();

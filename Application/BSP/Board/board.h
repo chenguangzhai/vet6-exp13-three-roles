@@ -69,4 +69,16 @@ uint8_t Timer_Timeout(uint32_t *last, uint32_t timeout);
  */
 void Board_Watchdog_Feed(void);
 
+/* 六、定点格式化：nano 库没有浮点 printf（`--specs=nano.specs` 且未加
+ *     `-u _printf_float`），任何 `%f/%.1f` 都会打印出空串/乱码。上层要打印
+ *     或组包浮点量时一律先转成字符串，再按 %s 用：
+ *
+ *         char buf[12];
+ *         Board_FmtFixed1(buf, (uint16_t)sizeof(buf), 25.34f);   // "25.3"
+ *         printf("temp=%s\r\n", buf);
+ *
+ *     实现上按 1 位小数四舍五入成整数再拆位，不依赖 libm，约 200 字节。
+ */
+void Board_FmtFixed1(char *dst, uint16_t cap, float v);
+
 #endif

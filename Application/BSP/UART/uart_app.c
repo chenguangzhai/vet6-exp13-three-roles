@@ -351,6 +351,7 @@ uint32_t Uart_GetOverflow(uart_ch_t ch)
 void Uart_Write(uart_ch_t ch, const uint8_t *buf, uint16_t len)
 {
 	UART_HandleTypeDef *huart;
+	uint32_t tx_ms;
 
 	if((ch < 0) || (ch >= UART_CH_NUM) || (s_huart[ch] == NULL))
 	{
@@ -367,7 +368,15 @@ void Uart_Write(uart_ch_t ch, const uint8_t *buf, uint16_t len)
 		printf("[TX", buf, len);
 #endif
 
-	HAL_UART_Transmit(huart, (uint8_t *)buf, len, UART_TX_TIMEOUT);
+	/* 超时按字节数折算（最慢波特率 9600 下 1 字节≈1.05ms，取 1ms/字节 + 20ms 余量），
+	   上限 500ms：原来固定 UART_TX_TIMEOUT=1000ms 恰好等于 TPL5010 看门狗周期，
+	   串口异常就会"卡 1s → 看门狗复位 → 再卡"的死循环。 */
+	tx_ms = 20U + (uint32_t)len;
+	if(tx_ms > 500U)
+	{
+		tx_ms = 500U;
+	}
+	HAL_UART_Transmit(huart, (uint8_t *)buf, len, tx_ms);
 }
 
 /**

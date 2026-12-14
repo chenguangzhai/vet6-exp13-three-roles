@@ -195,7 +195,20 @@ int Modbus_ParseWrite(const uint8_t *rsp, uint16_t n, uint8_t addr,
     {
         return MB_ERR_PARAM;
     }
-    if (n < 8U)
+    /* 异常应答只有 5 字节（addr|0x90|code|crcL|crcH），必须先单独判，
+       否则 n<8 会把它报成"无应答"，写入异常永远显示 NO RESP。 */
+    if (n == 5U)
+    {
+        crc = Modbus_CRC16(rsp, 3U);
+        if ((rsp[3] != (uint8_t)(crc & 0xFFU)) || (rsp[4] != (uint8_t)(crc >> 8)) ||
+            (rsp[0] != addr) || (rsp[1] != (uint8_t)(0x10U | 0x80U)))
+        {
+            return MB_ERR_CRC;
+        }
+        return MB_ERR_EXCEPTION;
+    }
+    /* 正常应答固定 8 字节；其余长度（含 7 字节半帧）一律按超时，交给上层重试 */
+    if (n != 8U)
     {
         return MB_ERR_TIMEOUT;
     }

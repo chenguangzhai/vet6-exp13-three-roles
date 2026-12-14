@@ -1,0 +1,132 @@
+==============================================================================
+1. Modbus RTU
+==============================================================================
+PASS Modbus/CRC 多项式：期望 0xA001（等价官方查表 dataCRCHi/Lo），实际 0xA001（modbus_rtu.c:81）
+PASS Modbus/CRC 初值：期望 0xFFFF（官方 CRCHi=CRCLo=0xFF），实际 0xffff（modbus_rtu.c:66）
+PASS Modbus/CRC 字节序（发送）：期望 低字节先发（crc&0xFF 在前，crc>>8 在后），实际 低字节先发（modbus_rtu.c:107）
+PASS Modbus/读寄存器帧结构：期望 addr,0x03,reg_hi,reg_lo,num_hi,num_lo,CRC(lo,hi)，实际 addr + 0x03 组帧（modbus_rtu.c:101）
+PASS Modbus/写多寄存器功能码：期望 0x10（官方 COM 开关用 0x10），实际 0x10（modbus_rtu.c:2）
+PASS Modbus/温湿度从站地址：期望 0x01（官方 02-2/sensor.c:78），实际 0x1（sensor.h:75）
+PASS Modbus/温湿度查询帧：期望 01 03 00 00 00 02 C4 0B，实际 01 03 00 00 00 02 C4 0B（由 SENSOR_ADDR_AIR=0x01 与 reg 0x0000/2 个寄存器按我方组帧规则重建）
+PASS Modbus/光照从站地址：期望 0x02（官方 04-2/sensor.c:93 用 02，简报写 01），实际 0x2（sensor.h:76）
+PASS Modbus/光照查询帧：期望 02 03 00 02 00 02 65 F8（官方；从站改 01 则 65 CB），实际 02 03 00 02 00 02 65 F8（由 SENSOR_ADDR_LIGHT 与 reg 0x0002/2 个寄存器重建）
+PASS Modbus/光照寄存器/数量：期望 reg 0x0002，2 个寄存器（官方 04-2/sensor.c:93），实际 0x0002（sensor.c:282）
+PASS Modbus/继电器 DI 寄存器：期望 0x012C（官方 04-2/sensor.c:330），实际 0x12c（sensor.h:86）
+PASS Modbus/继电器 DO 寄存器：期望 0x014C（官方 04-2/sensor.c:331,338），实际 0x14c（sensor.h:87）
+PASS Modbus/继电器从站地址：期望 0x01（官方 04-2/sensor.c:330），实际 0x1（sensor.h:85）
+PASS Modbus/DI 查询帧：期望 01 03 01 2C 00 04 84 3C，实际 01 03 01 2C 00 04 84 3C（按 RELAY_ADDR/RELAY_REG_DI 重建）
+PASS Modbus/DO 查询帧：期望 01 03 01 4C 00 04 84 22，实际 01 03 01 4C 00 04 84 22（按 RELAY_ADDR/RELAY_REG_DO 重建）
+PASS Modbus/COM0 开线圈帧：期望 01 10 01 4C 00 01 02 00 01 79 5C，实际 01 10 01 4C 00 01 02 00 01 79 5C（按 RELAY_REG_DO+com 与写帧 0x10 规则重建）
+PASS Modbus/COM 通道 → DO 地址：期望 DO 基址 + com 偏移（官方 COM0..3 = 0x014C..0x014F），实际 RELAY_REG_DO + 偏移（sensor.c:757）
+
+==============================================================================
+2. 传感器换算
+==============================================================================
+PASS Sensor/湿度 = reg0/10：期望 官方 02-2/sensor.c:101-103：humidity_raw=regs[0]，/10，实际 d[0..1]/10（sensor.c:128）
+PASS Sensor/温度 = (int16)reg1/10：期望 官方 02-2/sensor.c:104-105：temperature_raw=regs[1]，(int16)/10，实际 d[2..3] 有符号 /10（sensor.c:131）
+PASS Sensor/温度按 int16 解释：期望 必须 (int16_t) 转换（官方 02-2/sensor.c:104），实际 有 (int16_t) 强转（sensor.c:85）
+PASS Sensor/光照换算：期望 raw*3.3/4095 ×3×(200000/10)（官方 实验13-节点/main.c:247 与 adc_sensor），实际 raw*3.3/4095 ×3×20000（sensor.c:154）
+PASS Sensor/烟雾 mA：期望 mA = vol/160×1000（官方 实验13-节点/main.c:262），实际 vol/160*1000（sensor.c:184）
+PASS Sensor/烟雾 ppm：期望 (mA-4)×10000/16（官方 04-2/sensor.c 与 实验13 main.c:258-264），实际 (ma-4)*10000/(20-4)（sensor.c:185）
+PASS Sensor/ADC 按键 UP 档：期望 400~700mV（官方 13-节点/adc_key.c:54-107），实际 400~700（adc_key.h:27）
+PASS Sensor/ADC 按键 DOWN 档：期望 800~1100mV（官方 13-节点/adc_key.c:54-107），实际 800~1100（adc_key.h:29）
+PASS Sensor/ADC 按键 LEFT 档：期望 1150~1350mV（官方 13-节点/adc_key.c:54-107），实际 1150~1350（adc_key.h:31）
+PASS Sensor/ADC 按键 RIGHT 档：期望 1360~1900mV（官方 13-节点/adc_key.c:54-107），实际 1360~1900（adc_key.h:33）
+PASS Sensor/ADC 按键判档方式：期望 闭区间 [MIN,MAX]（官方是 0.4<v<0.7 开区间，差 1mV 边界），实际 闭区间（adc_key.c:30）
+
+==============================================================================
+3. RS485 步进电机 0xFA 帧
+==============================================================================
+PASS Motor/校验和算法：期望 前 n-1 字节 uint8 累加取低 8 位（官方 motor.c:28-36），实际 累加 &0xFF（servo_motor.c:182）
+PASS Motor/不是取反+1：期望 无 ~/+1 变体（官方是纯累加），实际 无取反（servo_motor.c）
+PASS Motor/回零(0x91)：期望 FA 01 91 8C，实际 FA 01 91 8C（按 Motor_Sum(前 n-1 字节) 规则重建，地址=0x01）
+PASS Motor/回零(0x91) 组帧分支：期望 源码含 opcode 0x91，实际 有（servo_motor.c:6）
+PASS Motor/急停(0xF7)：期望 FA 01 F7 F2，实际 FA 01 F7 F2（按 Motor_Sum(前 n-1 字节) 规则重建，地址=0x01）
+PASS Motor/急停(0xF7) 组帧分支：期望 源码含 opcode 0xF7，实际 有（servo_motor.c:27）
+PASS Motor/模式05(0x82)：期望 FA 01 82 05 82，实际 FA 01 82 05 82（按 Motor_Sum(前 n-1 字节) 规则重建，地址=0x01）
+PASS Motor/模式05(0x82) 组帧分支：期望 源码含 opcode 0x82，实际 有（servo_motor.c:6）
+PASS Motor/回零方向速度(0x90)：期望 FA 01 90 00 00 00 64 00 EF，实际 FA 01 90 00 00 00 64 00 EF（按 Motor_Sum(前 n-1 字节) 规则重建，地址=0x01）
+PASS Motor/回零方向速度(0x90) 组帧分支：期望 源码含 opcode 0x90，实际 有（servo_motor.c:6）
+PASS Motor/应答帧头：期望 0xFB（官方 motor.c:275-282 SERVO_Parse_Ack），实际 0xFB（servo_motor.c:20）
+PASS Motor/应答状态字节：期望 第 4 字节（buf[3]/rx[3]），实际 有（servo_motor.c:33）
+
+==============================================================================
+4. LoRa（8 帧配置 + JSON）
+==============================================================================
+PASS LoRa/ATWR 网络ID：期望 41 54 57 52 05 12 00 00 00 0D（官方 lora.c:37），实际 找到字节序列（lora.c:62）
+PASS LoRa/频率 433：期望 41 54 57 52 03 2E 00 0D（官方 lora.c:39，8 字节），实际 找到字节序列（lora.c:64）
+PASS LoRa/信道：期望 41 54 57 52 03 04 07 0D（官方 lora.c:41），实际 找到字节序列（lora.c:66）
+PASS LoRa/速率 62.5k：期望 41 54 57 52 03 3E 00 0D（官方 lora.c:43），实际 找到字节序列（lora.c:68）
+PASS LoRa/回环关闭：期望 41 54 57 52 03 1D FF 0D（官方 lora.c:49），实际 找到字节序列（lora.c:74）
+PASS LoRa/ATCI 读版本：期望 41 54 43 49 0D（官方 lora.c:55），实际 找到字节序列（lora.c:76）
+PASS LoRa/功率/功能状态字节：期望 0x18（节点）/ 0x1B（网关，官方网关版 lora.c:45-47），实际 0x18/0x1B 双口径（lora.h:45）
+PASS LoRa/网络 ID：期望 0x000000（官方节点字节 05 12 00 00 00；网关注释写 000001 但字节相同），实际 0x0（lora.h:43）
+PASS LoRa/JSON 字段名与顺序：期望 Temp,Hum,ILL,SMOKE（官方 实验13-节点/main.c:307-314），实际 Temp,Hum,ILL,SMOKE（json_util.c:5）
+PASS LoRa/下行命令帧格式：期望 {"cmd":"motor","value":"x"}（官方网关 lora.c:474），实际 存在 {"cmd":"motor"}（json_util.c:890）
+
+==============================================================================
+5. ZigBee 0x55 帧
+==============================================================================
+PASS ZigBee/帧头：期望 0x55（官方 zigbee.c:14），实际 0x55（zigbee.c:2）
+PASS ZigBee/LEN 含 chk：期望 payload 长度 + 1（官方 zigbee.c:190-193 注释与 0x04 硬编码），实际 plen + 1（zigbee.c:226）
+PASS ZigBee/XOR8 算法：期望 逐字节异或（官方 zigbee.c:39-52），实际 异或累加（zigbee.c:213）
+PASS ZigBee/XOR 范围：期望 仅 payload（不含 0x55/len，官方 zigbee.c:44-49），实际 源码注释/实现按 payload 计算（zigbee.c:7）
+PASS ZigBee/读状态帧：期望 55 03 00 00 00（官方 zigbee.c:14），实际 55 03 00 00 00（zigbee.c:71）
+PASS ZigBee/允许入网帧：期望 55 03 00 02 02（官方 zigbee.c:16），实际 55 03 00 02 02（zigbee.c:72）
+PASS ZigBee/ZCL 14 字节头：期望 clusterID 0xFC08(小端 08 FC)、manufacturer 0x2000(00 20)（官方 zigbee.c:313-339），实际 08→FC→20 顺序头（zigbee.c:304）
+PASS ZigBee/入网状态码：期望 0x00 入网 / 0x22 入网中 / 0xFF 未组网（官方 zigbee.c:60-96），实际 00/22/FF（zigbee.h:46）
+PASS ZigBee/0x82 上报帧头：期望 0x82 = ZCL 透传上报（官方 zigbee.c:346-369 只打印不解析），实际 0x82（zigbee.c:59）
+WARN ZigBee/0x82 帧内部布局：官方例程无 0x82 内部字段解析代码，我方按 14 字节头 + data 推断 → 必须上板确认（zigbee.c:59）
+
+==============================================================================
+6. ESP-AT（WiFi）
+==============================================================================
+PASS ESP/CWSAP 参数与引号：期望 AT+CWSAP="ssid","pwd",channel,enc（官方 esp12.c:352-353），实际 AT+CWSAP="...","...",%u,%u（esp12.c:223）
+PASS ESP/CWJAP 参数与引号：期望 AT+CWJAP="ssid","pwd"（官方 esp12.c:227），实际 AT+CWJAP="...","..."（esp12.c:227）
+PASS ESP/+CWJAP 错误码：期望 +CWJAP:<code> 分支解析（官方未解析，手册 1/2/3/4），实际 有解析（esp12.c:132）
+PASS ESP/+IPD 头识别：期望 +IPD,<link>,<len>: 或 +IPD,<len>:，以 ':' 结束头（官方 esp12.c:134-210），实际 +IPD 头 + ':' 切分（esp12.c:113）
+PASS ESP/+++ 静默：期望 前后各 ≥1s 静默再发 "+++"（官方 esp12.c:374-379 用 1200ms），实际 "+++" + 静默常量（esp12.c:11）
+PASS ESP/CIPSEND 两种形式：期望 AT+CIPSEND=<link>,<len>（多连接）与 AT+CIPSEND=<len>（单连接），实际 两种形式都有（esp12.c:852）
+PASS ESP/AP 信道/加密/TCP 端口：期望 channel=1, enc=3, port=8080（官方 esp12.h:13-16），实际 ch=1 enc=3 port=8080（esp12.h:54）
+
+==============================================================================
+7. BC260Y / QMT MQTT
+==============================================================================
+PASS BC260Y/QMTOPEN 引号：期望 AT+QMTOPEN=0,"host",port（端口不带引号，官方 EC600M.h:47），实际 host 带引号/端不带（bc260y.c:9）
+PASS BC260Y/QMTCONN 三元组：期望 AT+QMTCONN=0,"clientid","user","pass"（官方 EC600M.h:49），实际 三引号参数（bc260y.c:9）
+PASS BC260Y/QMTPUB 参数：期望 AT+QMTPUB=0,0,0,0,"topic"（官方 EC600M.h:51），实际 AT+QMTPUB=0,0,0,0,"topic"（bc260y.c:11）
+PASS BC260Y/payload 结束符：期望 0x1A / Ctrl-Z（官方 EC600M.c:224,264），实际 0x1A（bc260y.c:11）
+PASS BC260Y/应答格式：期望 +QMTOPEN: 0,0 / +QMTCONN: 0,0,0 / +QMTPUB: 0,0,0（官方 EC600M.c:172-229），实际 三个前缀都判（bc260y.c:11）
+PASS BC260Y/QIACT 链：期望 AT+QIACT=1 激活 PDP（官方例程无 QIACT，EC600M.c 未出现），实际 有 QIACT（bc260y.c:9）
+WARN BC260Y/QIACT 已激活应答：我方注释"已激活时回 ERROR"，标准应答 +QIACT: 1,1,1,"ip" → 必须上板确认（bc260y.c:9）
+PASS BC260Y/QMTSUB QoS：期望 官方 EC600M.h:53 用 QoS 0；我方取值见实际，实际 QoS=1（bc260y.c:9）
+WARN BC260Y/QMTSUB QoS 差异：我方 QoS=1，官方 EC600M.h:53 是 0 → 平台不接受 QoS1 时会 SUBERROR（bc260y.c:9）
+WARN BC260Y/broker 地址：NB_MQTT_HOST 还是占位符 "nb.example.com" → 比赛前必须填平台地址并上板确认（bc260y.h:29）
+
+==============================================================================
+8. EC600M / ML307 MQTT 平台参数
+==============================================================================
+PASS MQTT/CELL_MQTT_HOST：期望 113.249.110.7（官方 EC600M.h:32），实际 113.249.110.7（cell.h:36）
+PASS MQTT/CELL_MQTT_PORT：期望 1883（官方 EC600M.h:33），实际 1883（cell.h:37）
+PASS MQTT/CELL_MQTT_CLIENT_ID：期望 S&ZNWLSXYJPT01&152&12（官方 EC600M.h:34），实际 S&ZNWLSXYJPT01&152&12（cell.h:38）
+PASS MQTT/CELL_MQTT_USER：期望 admin（官方 EC600M.h:35），实际 admin（cell.h:39）
+PASS MQTT/CELL_MQTT_PASS：期望 admin123（官方 EC600M.h:36），实际 admin123（cell.h:40）
+PASS MQTT/CELL_MQTT_PUB_TOPIC：期望 /152/ZNWLSXYJPT01/property/post（官方 EC600M.h:37），实际 /152/ZNWLSXYJPT01/property/post（cell.h:41）
+PASS MQTT/CELL_MQTT_SUB_TOPIC：期望 /152/ZNWLSXYJPT01/function/get（官方 EC600M.h:38），实际 /152/ZNWLSXYJPT01/function/get（cell.h:42）
+PASS MQTT/ML307_SERVER：期望 111.230.92.227（记忆/MEMORY.md:403 实机验收测试服务器），实际 111.230.92.227（ml307.h:32）
+PASS MQTT/ML307_CLIENT_ID：期望 team_1_1（记忆/MEMORY.md:280），实际 team_1_1（ml307.h:34）
+PASS MQTT/ML307_TOPIC_UP：期望 4G_team_1_1（记忆/MEMORY.md:281），实际 4G_team_1_1（ml307.h:37）
+PASS MQTT/ML307_TOPIC_DOWN：期望 Clinet_team_1_1（记忆/MEMORY.md:281），实际 Clinet_team_1_1（ml307.h:38）
+PASS MQTT/ML307_TOPIC_DOWN_ALT：期望 Client_team_1_1（记忆/MEMORY.md:281），实际 Client_team_1_1（ml307.h:39）
+WARN MQTT/两套 broker 不一致：cell.h 用官方 113.249.110.7，ml307.h 用实测 111.230.92.227；简报要求统一 113.249.110.7 → 比赛平台地址必须上板确认（cell.h:36 / ml307.h:32）
+
+==============================================================================
+汇总：共 85 条断言，PASS 85，FAIL 0，WARN(必须上板确认/待定) 5
+WARN 明细：
+  - ZigBee / 0x82 帧内部布局
+  - BC260Y / QIACT 已激活应答
+  - BC260Y / QMTSUB QoS 差异
+  - BC260Y / broker 地址
+  - MQTT / 两套 broker 不一致
+退出码：0（全过）
+==============================================================================

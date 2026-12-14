@@ -62,14 +62,32 @@ static void send_addr(uint32_t addr)
     (void)spi_xfer((uint8_t)addr);
 }
 
-static void wait_busy(void)
+/**
+  * 函    数：等 W25Q16 内部操作结束（读状态寄存器 1 的 BUSY 位，轮询）
+  * 参    数：timeout_ms 超时，毫秒（页编程典型 0.7~3ms，扇区擦除典型 45~400ms）
+  * 返 回 值：0 = 已空闲；-1 = 超时（芯片不在/坏片/上电未稳）
+  * 注    意：原实现是裸 while(BUSY)，片子在总线上但不应答时主循环永久卡死，
+  *           TPL5010 也会因为一圈超 1s 而复位；这里加超时并把错误返回给调用者。
+  */
+static int wait_busy(uint32_t timeout_ms)
 {
+    uint32_t t0 = Board_Millis();
+
     W25_CS_LOW();
     (void)spi_xfer(W25_CMD_READ_STATUS1);
     while (spi_xfer(0xFFu) & 0x01u)
     {
+        /* 整片擦除最长可达 30s，远超 1s 看门狗：忙等期间必须喂狗，
+           否则 CLI `flash erase` 一定被 TPL5010 复位。 */
+        Board_Watchdog_Feed();
+        if ((Board_Millis() - t0) >= timeout_ms)
+        {
+            W25_CS_HIGH();
+            return -1;
+        }
     }
     W25_CS_HIGH();
+    return 0;
 }
 
 int W25Q16_Init(void)
@@ -152,9 +170,7 @@ int W25Q16_WritePage(uint32_t addr, const uint8_t *buf, uint32_t len)
         (void)spi_xfer(buf[i]);
     }
     W25_CS_HIGH();
-    wait_busy();
-
-    return 0;
+    return wait_busy(2000U);
 }
 
 int W25Q16_EraseSector(uint32_t addr)
@@ -165,9 +181,7 @@ int W25Q16_EraseSector(uint32_t addr)
     send_cmd(W25_CMD_SECTOR_ERASE);
     send_addr(addr & ~0xFFFu);
     W25_CS_HIGH();
-    wait_busy();
-
-    return 0;
+    return wait_busy(2000U);       /* 擦除典型 45~400ms，2s 足够 */
 }
 
 int W25Q16_EraseChip(void)
@@ -177,7 +191,7 @@ int W25Q16_EraseChip(void)
 
     send_cmd(W25_CMD_CHIP_ERASE);
     W25_CS_HIGH();
-    wait_busy();
-
-    return 0;
+    /* 整片擦除典型 5~10s，必然超过 TPL5010 的 1s 周期：只留给"看门狗关掉"的
+       维护场景，CLI 刻意不暴露这条命令。超时给 30s，避免坏片永久卡死。 */
+    return wait_busy(30000U);
 }

@@ -702,6 +702,16 @@ static bool esp12_tp_urc(const uint8_t *buf, uint16_t n)
     static const char *const k_urc[] = { "CLOSED", "WIFI DISCONNECT" };
     uint8_t i;
 
+    /* ESP-AT 的 URC 一律以 "\r\n" 作为前导（断链时是 "\r\nCLOSED\r\n"）。
+       原来直接拿批首字节比字面量，前导 CRLF 让断链识别永远失败：状态停在 READY、
+       不重连、后续数据写进已关闭的 socket。这里先跳过批首空白再比。
+       仅在"空闲 >= ESP12_TP_URC_MS"时才调本函数，用户数据以 \r\n 开头的概率极低。 */
+    while ((n > 0U) && ((buf[0] == '\r') || (buf[0] == '\n') || (buf[0] == ' ')))
+    {
+        buf++;
+        n--;
+    }
+
     for (i = 0U; i < (uint8_t)(sizeof(k_urc) / sizeof(k_urc[0])); i++)
     {
         uint16_t len = (uint16_t)strlen(k_urc[i]);
@@ -1247,9 +1257,14 @@ static void esp12_sm(void)
             break;
 
         case ESP12_ST_WAIT_PEER:
-            if (s_w.ev_conn)
+            /* AP 模式下 "AT+CIPSERVER" 的 OK 与 "0,CONNECT" 常同批到达：
+               esp12_enter(WAIT_PEER) 会把 ev_conn 清掉，只剩 s_w.peer 为真。
+               两个条件都要认，否则永远停在这里。 */
+            if (s_w.ev_conn || s_w.peer)
             {
                 s_w.ev_conn = false;
+                s_w.peer    = false;
+                s_w.ev_ok   = false;
                 esp12_enter(ESP12_ST_READY);
             }
             else if (Timer_Expired(&s_w.t_wait, ESP12_PEER_LOG_MS) != 0U)

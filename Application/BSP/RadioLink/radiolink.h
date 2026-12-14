@@ -43,6 +43,21 @@ typedef enum
 
 /* ==================== 编译期配置（改这里就能换模块，不用碰逻辑） ==================== */
 
+/* ★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★
+ * ★  现场唯一需要改的开关：USART3 上挂的是 LoRa 还是 ZigBee
+ * ★
+ * ★    0 = LoRa   （255MESH 模块）
+ * ★    1 = ZigBee （E18 模块）
+ * ★
+ * ★  改完必须重新编译 + 烧录。烧进去就固定，运行期不再切换、也不记忆。
+ * ★  节点和网关两块板必须用同一个值，否则互相收不到。
+ * ★
+ * ★  想临时看当前是什么：串口敲 `link`，第一行 cfg 就是编译进去的值。
+ * ★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★ */
+#ifndef LINK_USE_ZIGBEE
+#define LINK_USE_ZIGBEE             0
+#endif
+
 /*
  * 每个槽位开机归谁。取值只能是本槽位的模块：
  *   RL_SLOT_WIFI_BLE     → RL_MOD_WIFI / RL_MOD_BLE / RL_MOD_NONE
@@ -56,7 +71,11 @@ typedef enum
 #define RL_CFG_WIFI_BLE_SLOT        RL_MOD_NONE     /* USART2：默认空着 */
 #endif
 #ifndef RL_CFG_LORA_ZIGBEE_SLOT
-#define RL_CFG_LORA_ZIGBEE_SLOT     RL_MOD_LORA     /* USART3：默认 LoRa */
+#  if LINK_USE_ZIGBEE
+#    define RL_CFG_LORA_ZIGBEE_SLOT RL_MOD_ZIGBEE   /* USART3：ZigBee（由 LINK_USE_ZIGBEE 决定） */
+#  else
+#    define RL_CFG_LORA_ZIGBEE_SLOT RL_MOD_LORA     /* USART3：LoRa（由 LINK_USE_ZIGBEE 决定） */
+#  endif
 #endif
 #ifndef RL_CFG_4G_NB_SLOT
 #define RL_CFG_4G_NB_SLOT           RL_MOD_4G       /* UART4 ：默认 4G */

@@ -30,10 +30,12 @@
 
 /* ==================== LoRa / 4G 适配层 ==================== */
 
-/* LoRa 与 4G 是既有模块，实现不动：初始化在 Role_Init、任务在 Role_Task，
-   这里只包一层满足 rl_driver_t，用于状态查询和安全发送。 */
+/* LoRa 与 4G 是既有模块，实现不动：开机初始化在 Role_Init、任务在 Role_Task。
+   但 Select 切换时会硬件复位模块，驱动状态机必须跟着重来——所以 init 适配
+   必须真的调 LoRa_Init()/Cell_Init()（两者都是"状态机归零 + 重新握手"）。 */
 static void lora_init_adp(void)
 {
+  LoRa_Init();
 }
 
 static void lora_task_adp(void)
@@ -81,6 +83,7 @@ static const rl_driver_t s_drv_lora =
 
 static void cell_init_adp(void)
 {
+  Cell_Init();
 }
 
 static void cell_task_adp(void)
@@ -274,6 +277,8 @@ bool RadioLink_Select(rl_mod_t mod)
 
   /* 先把槽位置空：Role 里被 Active() 门控的老任务这一圈就停 */
   s_owner[d->slot] = RL_MOD_NONE;
+  /* 同时取消本槽位开机补切：否则用户手动切到别的模块后，补切还会把槽位抢回去 */
+  s_boot[d->slot] = RL_MOD_NONE;
   s_pending = mod;
   s_phase = 1U;
 
@@ -326,7 +331,13 @@ void RadioLink_Task(void)
   else if (s_phase == 2U)
   {
     d = desc_find(s_pending);
-    if ((d != NULL) && (Timer_Timeout(&s_t_sw, RL_SETTLE_MS) != 0U))
+    if (d == NULL)
+    {
+      /* 防御：正常流程走不到（Select 已校验模块号），但别让状态机永久停在 2 */
+      s_pending = RL_MOD_NONE;
+      s_phase = 0U;
+    }
+    else if (Timer_Timeout(&s_t_sw, RL_SETTLE_MS) != 0U)
     {
       Uart_FlushRx(d->ch);
       s_owner[d->slot] = s_pending;
@@ -497,6 +508,13 @@ void RadioLink_Status(void)
          RadioLink_ModName(RL_CFG_LORA_ZIGBEE_SLOT),
          RadioLink_ModName(RL_CFG_4G_NB_SLOT),
          (s_cfg_bad != 0U) ? "  <cfg broken, fallback applied>" : "");
+
+  /* 现场看这两行就够：宏是几、实际生效的是谁 */
+  printf("[LINK] LINK_USE_ZIGBEE=%u (0=LoRa 1=ZigBee, compiled)\r\n",
+         (unsigned)LINK_USE_ZIGBEE);
+  printf("[LINK] effective: usart2=%s usart3=%s uart4=%s\r\n",
+         RadioLink_ModName(s_owner[0]), RadioLink_ModName(s_owner[1]),
+         RadioLink_ModName(s_owner[2]));
 
   for (i = 0U; i < RL_SLOT_NUM; i++)
   {

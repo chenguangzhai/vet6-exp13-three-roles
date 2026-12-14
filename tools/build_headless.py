@@ -89,7 +89,7 @@ def main():
     incflags = ["-I" + rel(d) for d in incs]
 
     t0 = time.time()
-    objs, errors = [], []
+    objs, errors, warns = [], [], []
     for s in srcs:
         flags = ASFLAGS if s.endswith((".s", ".S")) else CFLAGS
         if syntax_only:
@@ -101,11 +101,20 @@ def main():
         if rc != 0:
             errors.append((rel(s), out))
             print("FAIL  " + rel(s))
+        else:
+            for line in out.splitlines():
+                if "warning:" in line:
+                    warns.append("%s: %s" % (rel(s), line.strip()))
         if not syntax_only:
             objs.append(obj)
     print("compiled %d/%d sources in %.1fs" % (len(srcs) - len(errors), len(srcs), time.time() - t0))
     for s, out in errors:
         print("\n===== %s =====\n%s" % (s, out))
+    print("warnings: %d" % len(warns))
+    for w in warns[:40]:
+        print("  " + w)
+    if len(warns) > 40:
+        print("  ... (%d more)" % (len(warns) - 40))
     if errors:
         print("\nBUILD FAILED: %d source file(s) with errors" % len(errors))
         return 1

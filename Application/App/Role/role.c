@@ -35,6 +35,7 @@
 #include "lora.h"
 #include "cell.h"
 #include "radiolink.h"              /* 槽位 owner：USART3/UART4 被别的模块抢走时要停手 */
+#include "zigbee.h"                 /* 只为 ZIGBEE_USER_MAX：ZigBee 单帧 64 字节上限 */
 #include "json_util.h"
 #include "pwm_light.h"              /* 网关 led 控制的是 PA0 可调灯（TIM2_CH1） */
 #include <stdlib.h>                 /* strtol：下行亮度百分比 */
@@ -50,6 +51,57 @@ const char *Role_Name(void)
 #else
     return "GATEWAY";
 #endif
+}
+
+/* ==================== 上行出口（链路无关） ==================== */
+
+/**
+  * 函    数：把一帧 JSON 交给当前占着 USART3 的链路（LoRa 或 ZigBee）
+  * 参    数：json 已组好的报文
+  * 返 回 值：true = 已交给驱动（入队成功）
+  * 说    明：以前这里硬编码 LoRa，`link select zigbee` 之后自动上报会全丢。
+  *           现在按 RadioLink 的 owner 自动选路：切到谁就发谁，现场不用改代码。
+  */
+static bool role_uplink(const char *json)
+{
+    rl_mod_t m;
+    uint16_t n;
+
+    if (json == NULL)
+    {
+        return false;
+    }
+    n = (uint16_t)strlen(json);
+    if (n == 0U)
+    {
+        return false;
+    }
+
+    m = RadioLink_Owner(RL_SLOT_LORA_ZIGBEE);
+    if (m == RL_MOD_NONE)
+    {
+        printf("[TX] no link owner, drop\r\n");
+        return false;
+    }
+    if ((m == RL_MOD_ZIGBEE) && ((uint32_t)n > (uint32_t)ZIGBEE_USER_MAX))
+    {
+        printf("[TX] zigbee %u>%u, drop\r\n", (unsigned)n, (unsigned)ZIGBEE_USER_MAX);
+        return false;
+    }
+    /* 必须先 ready 再入队：Zigbee_Send 本身不判 ready，未入网时会静默堆在 8 深队列里，
+       看起来"发送成功"其实一帧都没出去（审计 S4 记过这条）。 */
+    if (!RadioLink_Ready(m))
+    {
+        printf("[TX] %s not ready, drop %s\r\n", RadioLink_ModName(m), json);
+        return false;
+    }
+    if (RadioLink_Send(m, (const uint8_t *)json, n))
+    {
+        printf("[TX] %s %s\r\n", RadioLink_ModName(m), json);
+        return true;
+    }
+    printf("[TX] %s not ready, drop %s\r\n", RadioLink_ModName(m), json);
+    return false;
 }
 
 /* ==================== 采集节点 NODE1 ==================== */
@@ -75,8 +127,9 @@ static void node1_report(void)
     have_air = (d != NULL) && ((d->valid_mask & SENSOR_VALID_AIR) != 0U);
     if (have_air)
     {
-        (void)snprintf(temp, sizeof(temp), "%.1f", (double)d->temp_c);
-        (void)snprintf(hum, sizeof(hum), "%.1f", (double)d->humi_pct);
+        /* 不用 "%.1f"：nano 库没编浮点格式化，会得到空串，平台侧 JSON 就缺字段 */
+        Board_FmtFixed1(temp, (uint16_t)sizeof(temp), d->temp_c);
+        Board_FmtFixed1(hum, (uint16_t)sizeof(hum), d->humi_pct);
     }
     else
     {
@@ -94,17 +147,9 @@ static void node1_report(void)
         return;
     }
 
-    if (!RadioLink_Active(RL_MOD_LORA) || !LoRa_Ready())
-    {
-        /* LoRa 还没配置完：只打印，等下一轮。别在这里阻塞等模块，主循环不能停 */
-        printf("[ROLE] NODE1 lora %s, drop: %s\r\n", LoRa_StateStr(), s_node1_json);
-        return;
-    }
-
-    if (LoRa_SendJson(s_node1_json))
+    if (role_uplink(s_node1_json))
     {
         s_node1_ok++;
-        printf("[ROLE] NODE1 tx %s\r\n", s_node1_json);
     }
     else
     {
@@ -179,8 +224,13 @@ void Role_Print(void)
            (unsigned)Adc_Sensor_Mv(ADC_IDX_KEY));
     if (d != NULL)
     {
-        printf("[ROLE] sensor valid=0x%02X temp=%.1f hum=%.1f relayDI=0x%X relayDO=0x%X\r\n",
-               (unsigned)d->valid_mask, (double)d->temp_c, (double)d->humi_pct,
+        char t[12];
+        char h[12];
+
+        Board_FmtFixed1(t, (uint16_t)sizeof(t), d->temp_c);
+        Board_FmtFixed1(h, (uint16_t)sizeof(h), d->humi_pct);
+        printf("[ROLE] sensor valid=0x%02X temp=%s hum=%s relayDI=0x%X relayDO=0x%X\r\n",
+               (unsigned)d->valid_mask, t, h,
                (unsigned)Sensor_RelayDI(), (unsigned)Sensor_RelayDO());
     }
     printf("[ROLE] json(last)=%s\r\n", s_node1_json[0] ? s_node1_json : "(none)");
@@ -238,10 +288,7 @@ static void node2_report(motor_stat_t stat)
     {
         return;
     }
-    if (RadioLink_Active(RL_MOD_LORA) && LoRa_Ready() && LoRa_SendJson(s_node2_json))
-    {
-        printf("[ROLE] NODE2 tx %s\r\n", s_node2_json);
-    }
+    (void)role_uplink(s_node2_json);
 }
 
 void Role_OnAdcKey(uint8_t key_code)
@@ -527,7 +574,7 @@ void Role_OnLoRaRx(const char *json, uint16_t len)
     }
 }
 
-void Role_OnMqttDownlink(const char *json)
+static void Role_ApplyDownlink(const char *json)
 {
     char led[JSON_VAL_MAX];
     char com0[JSON_VAL_MAX];
@@ -577,16 +624,35 @@ void Role_OnMqttDownlink(const char *json)
     {
         /* 官方语义：com0 "1" = 吸合（ON），"0" = 断开 */
         bool on = (com0[0] == '1');
-        (void)Sensor_RelayWrite(0U, on);
-        printf("[ROLE] GATEWAY downlink com0=%s (relay %s)\r\n",
-               com0, on ? "ON" : "OFF");
-        gw_report_state("com0", on ? 1U : 0U);
+        bool accepted = Sensor_RelayWrite(0U, on);
+
+        /* 写队列满/RS485 忙时不能上报"意图态"：平台会显示已开关而继电器没动。
+           官方例程是"写 → 读回 DO → 报读回值"，这里至少做到失败时报读回值并留日志。 */
+        if (!accepted)
+        {
+            /* Sensor_RelayReadDO() 只是"提交一次读事务"，拿不到电平；缓存值要靠 Sensor_RelayDO() */
+            bool actual = Sensor_RelayDO();
+
+            printf("[ROLE] GATEWAY com0=%s write busy, DO still %s\r\n",
+                   on ? "ON" : "OFF", actual ? "ON" : "OFF");
+            gw_report_state("com0", actual ? 1U : 0U);
+        }
+        else
+        {
+            printf("[ROLE] GATEWAY downlink com0=%s (relay %s)\r\n",
+                   com0, on ? "ON" : "OFF");
+            gw_report_state("com0", on ? 1U : 0U);
+        }
     }
 
     if (motor[0] != '\0')
     {
         /* 电机命令转发给电机节点，网关自己不驱动电机 */
-        if (RadioLink_Active(RL_MOD_LORA) && LoRa_SendMotorCommand(motor))
+        char cmd[48];
+        uint16_t cn = Json_BuildMotorCmd(motor, cmd, (uint16_t)sizeof(cmd));
+
+        /* 走 role_uplink 而不是 LoRa_SendMotorCommand：切到 ZigBee 后也要能转发 */
+        if ((cn != 0U) && role_uplink(cmd))
         {
             printf("[ROLE] GATEWAY forward motor=%s\r\n", motor);
         }
@@ -595,6 +661,68 @@ void Role_OnMqttDownlink(const char *json)
             printf("[ROLE] GATEWAY motor fwd busy, drop\r\n");
         }
     }
+}
+
+/* 把回调给的原始负载拷成 C 字符串：含 0x00 或超长都当非法帧丢掉 */
+static bool role_rx_copy(const uint8_t *data, uint16_t len, char *out, uint16_t cap)
+{
+    uint16_t i;
+
+    if ((data == NULL) || (len == 0U) || (cap == 0U))
+    {
+        return false;
+    }
+    for (i = 0U; i < len; i++)
+    {
+        if (data[i] == 0U)
+        {
+            return false;
+        }
+        if (i + 1U >= cap)
+        {
+            return false;
+        }
+        out[i] = (char)data[i];
+    }
+    out[i] = '\0';
+    return true;
+}
+
+/* WiFi/BLE/NB：平台经这三路下发的也是 JSON 文本，与 4G 下行同一套执行逻辑。
+   注意回调在各自模块的任务里跑，会阻塞几十毫秒（继电器 Modbus 写），但不会进中断。 */
+static void Role_OnLinkDownlink(const uint8_t *data, uint16_t len)
+{
+    char buf[JSON_BUF_SMALL];
+
+    if (!role_rx_copy(data, len, buf, (uint16_t)sizeof(buf)))
+    {
+        printf("[ROLE] GATEWAY downlink drop %u bytes\r\n", (unsigned)len);
+        return;
+    }
+    Role_ApplyDownlink(buf);
+}
+
+/* ZigBee 0x82 上报：节点上行的是传感器 JSON，与 LoRa 收帧同路处理 */
+static void Role_OnZigbeeRx(const uint8_t *data, uint16_t len)
+{
+    char buf[JSON_BUF_SMALL];
+
+    if (!role_rx_copy(data, len, buf, (uint16_t)sizeof(buf)) || (buf[0] != '{'))
+    {
+        printf("[ROLE] ZIGBEE rx non-json drop %u bytes\r\n", (unsigned)len);
+        return;
+    }
+    printf("[ROLE] ZIGBEE rx %s\r\n", buf);
+    gw_store(buf);
+    if (Cell_Ready())
+    {
+        gw_publish();
+    }
+}
+
+void Role_OnMqttDownlink(const char *json)
+{
+    Role_ApplyDownlink(json);
 }
 
 void Role_OnAdcKey(uint8_t key_code)
@@ -616,8 +744,15 @@ void Role_Init(void)
     Modbus_Init();
     Sensor_Init();
 
-    Cell_Init();                    /* 4G/MQTT（EC600M 或 ML307C） */
+    Cell_Init();                    /* 4G/MQTT（EC600M） */
     Cell_SetDownlink(Role_OnMqttDownlink);
+
+    /* 新三路（WiFi/BLE/NB）与 ZigBee 的接收回调必须在这里挂上：
+       驱动只用 s_rx_cb 往外递数据，不挂就是"收得到、全丢"。 */
+    RadioLink_SetRxHandler(RL_MOD_WIFI, Role_OnLinkDownlink);
+    RadioLink_SetRxHandler(RL_MOD_BLE, Role_OnLinkDownlink);
+    RadioLink_SetRxHandler(RL_MOD_NB, Role_OnLinkDownlink);
+    RadioLink_SetRxHandler(RL_MOD_ZIGBEE, Role_OnZigbeeRx);
 
     printf("[ROLE] GATEWAY pub=%ums\r\n", (unsigned)ROLE_GATEWAY_PUB_MS);
 }
